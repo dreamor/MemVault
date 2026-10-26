@@ -1,0 +1,11 @@
+{
+  "session_id": "synthetic-codex-session",
+  "transcript_path": "/tmp/example/.codex/sessions/2000/01/01/synthetic.jsonl",
+  "cwd": "/tmp/example/demo",
+  "hook_event_name": "Stop",
+  "model": "example-model",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "Sorted the sample colors.",
+  "turn_id": "synthetic-turn"
+}
