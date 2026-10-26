@@ -1,0 +1,7 @@
+{
+  "session_id": "synthetic-claude-session",
+  "transcript_path": "/tmp/example/.claude/projects/demo/synthetic.jsonl",
+  "cwd": "/tmp/example/demo",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false
+}

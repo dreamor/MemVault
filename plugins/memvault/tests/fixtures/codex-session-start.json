@@ -1,0 +1,9 @@
+{
+  "session_id": "synthetic-codex-session",
+  "transcript_path": null,
+  "cwd": "/tmp/example/demo",
+  "hook_event_name": "SessionStart",
+  "model": "example-model",
+  "permission_mode": "default",
+  "source": "startup"
+}
