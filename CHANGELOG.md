@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.14] - 2026-12-01
+
 ### Changed
 
 - **Dependency refresh.** Bumped `anyhow` 1.0.104 → 1.0.105, `clap` 4.6.9 →
