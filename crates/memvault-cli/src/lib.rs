@@ -1210,6 +1210,24 @@ fn text_speaker_role(text: &str) -> SourceRole {
     }
 }
 
+/// Cap on turns replayed when a hook has no watermark to resume from. A
+/// transcript is append-only, so the tail is the relevant window.
+const FIRST_RUN_MAX_SEGMENTS: usize = 200;
+
+/// Upper bound on the transcript text sent to one extraction call. A
+/// reset/backfill can hand over a very large tail; overflowing the model
+/// context used to fail the call and silently degrade to rule extraction.
+/// Keeping the most recent turns (the tail) preserves what the hook is
+/// reporting on while staying inside a normal context window.
+const LLM_CONTEXT_MAX_BYTES: usize = 96_000;
+
+/// Keep only the newest [`FIRST_RUN_MAX_SEGMENTS`] turns of a first run.
+fn cap_first_run_segments(segments: &mut Vec<(usize, SourceRole, String)>) {
+    if segments.len() > FIRST_RUN_MAX_SEGMENTS {
+        segments.drain(..segments.len() - FIRST_RUN_MAX_SEGMENTS);
+    }
+}
+
 fn resolve_extract_text(
     text: Option<String>,
     transcript_path: Option<String>,
@@ -1370,6 +1388,14 @@ async fn extract_segments(
             context.push_str(segment_text);
             eligible_turns += 1;
         }
+    }
+
+    if context.len() > LLM_CONTEXT_MAX_BYTES {
+        let mut start = context.len() - LLM_CONTEXT_MAX_BYTES;
+        while start < context.len() && !context.is_char_boundary(start) {
+            start += 1;
+        }
+        context = format!("…{}", &context[start..]);
     }
 
     if let Some(llm) = llm
@@ -2996,10 +3022,19 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     .map(|w| w.last_seq),
                 None => None,
             };
-            let segments: Vec<_> = segments
+            let mut segments: Vec<_> = segments
                 .into_iter()
                 .filter(|(seq, _, _)| prior_last_seq.is_none_or(|last| *seq > last))
                 .collect();
+            // A missing watermark (first hook run after install, or after a
+            // store reset) must not replay a months-long transcript: the rule
+            // path would mine every historic turn at once and the LLM context
+            // would overflow, which is exactly how low-quality drafts got
+            // produced. Only the most recent turns are what a Stop hook is
+            // actually reporting on; keep that tail.
+            if prior_last_seq.is_none() {
+                cap_first_run_segments(&mut segments);
+            }
             let new_max_seq = segments.iter().map(|(seq, _, _)| *seq).max();
 
             // Only the hook's automatic path may contact a configured LLM.
@@ -6844,6 +6879,59 @@ mod tests {
         assert!(outcome.memories.is_empty());
         assert_eq!(stats.memories, 0);
         assert!(stub.seen().is_empty(), "agent text was sent to the LLM");
+    }
+
+    #[test]
+    fn test_cap_first_run_segments_keeps_tail() {
+        let mut segments: Vec<(usize, SourceRole, String)> = (0..(FIRST_RUN_MAX_SEGMENTS + 25))
+            .map(|i| (i, SourceRole::User, format!("turn {i}")))
+            .collect();
+        cap_first_run_segments(&mut segments);
+        assert_eq!(segments.len(), FIRST_RUN_MAX_SEGMENTS);
+        assert_eq!(segments.first().map(|s| s.0), Some(25));
+        assert_eq!(
+            segments.last().map(|s| s.0),
+            Some(FIRST_RUN_MAX_SEGMENTS + 24)
+        );
+
+        // A short first run is untouched.
+        let mut short: Vec<(usize, SourceRole, String)> =
+            vec![(0, SourceRole::User, "one".to_string())];
+        cap_first_run_segments(&mut short);
+        assert_eq!(short.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_extract_segments_truncates_oversized_context() {
+        // A reset/backfill tail can be far larger than a model context. The
+        // call must be bounded and keep the newest tail instead of failing
+        // and silently falling back to rule extraction.
+        let segments: Vec<(usize, SourceRole, String)> = (0..20)
+            .map(|i| {
+                (
+                    i,
+                    SourceRole::User,
+                    format!("turn {i} {}", "x".repeat(10_000)),
+                )
+            })
+            .collect();
+        let stub = StubLlmExtractor::returning(vec![stub_preference("bounded")]);
+
+        let (_, stats) = extract_segments(&segments, Some(&stub)).await;
+
+        assert_eq!(stats.calls, 1);
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].len() <= LLM_CONTEXT_MAX_BYTES + 8,
+            "context not bounded: {} bytes",
+            seen[0].len()
+        );
+        assert!(seen[0].starts_with('…'), "expected tail truncation marker");
+        assert!(
+            seen[0].contains("turn 19"),
+            "newest turn must survive truncation"
+        );
     }
 
     #[tokio::test]
