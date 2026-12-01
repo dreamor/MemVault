@@ -6,6 +6,11 @@ use tracing::debug;
 
 use crate::models::*;
 
+/// One line longer than this is a payload/log dump, not a sentence a memory
+/// extractor should pattern-match. Kept generous enough for legitimate long
+/// prose but far below a pasted JSON or code block.
+const MAX_RULE_LINE_BYTES: usize = 2_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedMemory {
     pub content: String,
@@ -124,6 +129,21 @@ impl Extractor {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 coverage.empty_lines += 1;
+                continue;
+            }
+
+            // Rule extraction is a lexical fallback for human prose. A
+            // serialized JSON payload (a tool result pasted into the
+            // transcript), a memory-bookkeeping sentence ("track this
+            // preference memory mem_abc…"), or an outsized line must not be
+            // pattern-matched into a "skill"/"preference" — observed false
+            // positives: a PR-status JSON blob became a skill, and an audit
+            // instruction *about* a preference became that preference.
+            if Self::is_structured_payload(trimmed)
+                || Self::is_meta_discussion(&trimmed.to_lowercase())
+                || trimmed.len() > MAX_RULE_LINE_BYTES
+            {
+                coverage.no_signal_lines += 1;
                 continue;
             }
 
@@ -315,6 +335,28 @@ impl Extractor {
             "isn't my preference",
         ];
         NEGATION_CUES.iter().any(|c| lower.contains(c)) || ATTRIBUTION_RE.is_match(lower)
+    }
+
+    /// A line whose whole content is a JSON value — a tool result, config
+    /// dump, or API payload pasted into the transcript — is data, not prose.
+    /// Rule extraction must not mine it for skill/preference keywords.
+    fn is_structured_payload(trimmed: &str) -> bool {
+        let bytes = trimmed.as_bytes();
+        let bracketed = matches!(bytes.first(), Some(b'{') | Some(b'['))
+            && matches!(bytes.last(), Some(b'}') | Some(b']'));
+        bracketed && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+    }
+
+    /// A sentence that talks *about* a memory record rather than asserting
+    /// something about the user. The stable `mem_` id combined with a
+    /// memory/bookkeeping noun is the strong signal; a real preference
+    /// statement does not cite its own storage id.
+    fn is_meta_discussion(lower: &str) -> bool {
+        lower.contains("mem_")
+            && (lower.contains("记忆")
+                || lower.contains("memory")
+                || lower.contains("偏好")
+                || lower.contains("preference"))
     }
 
     fn extract_preference(text: &str) -> Option<ExtractedMemory> {
@@ -666,6 +708,42 @@ mod tests {
                 "attributed/quoted line must not extract: {text}"
             );
         }
+    }
+
+    #[test]
+    fn test_extract_skips_json_payload() {
+        // A tool result / config dump pasted into the transcript once became
+        // a "skill" because it contained phrases like "the process" and
+        // "writing". Structured payloads are data, not prose.
+        let payload = r#"{"agent_path":"01a1f7df-6428-7d22-b583-bc4ff967a572","status":{"completed":"GitHub 提交\n\n已提交并同步到 GitHub：\n\n- 分支：`codex/judge-calibration-v2`\n- PR：writing design coding the process how to run the command"}}"#;
+        assert!(Extractor::extract(payload).is_empty());
+    }
+
+    #[test]
+    fn test_extract_skips_memory_meta_discussion() {
+        // An audit instruction that *mentions* a preference memory is not
+        // itself a preference. The stored id is the strong signal.
+        for text in [
+            "另外单独跟踪这条用户偏好记忆 mem_993fdecc8c2c4102878931f94845618d（「以后一律用中文回复」）：",
+            "请检查这条记忆 mem_abc123 的 priority 和 layer",
+            "track this preference memory mem_abc123 for later",
+        ] {
+            assert!(
+                Extractor::extract(text).is_empty(),
+                "memory bookkeeping must not extract: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_extract_skips_oversized_line() {
+        // Rule extraction is a sentence matcher; a multi-kilobyte line is a
+        // log/payload dump. Keep the guard from turning it into a memory.
+        let huge = format!(
+            "I prefer {} the process how to run the command",
+            "x".repeat(3_000)
+        );
+        assert!(Extractor::extract(&huge).is_empty());
     }
 
     #[test]
