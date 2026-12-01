@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Rule-based extraction no longer mines payloads or memory bookkeeping.**
+  A Stop-hook run with no watermark to resume from replayed the whole
+  transcript; the lexical fallback then turned a pasted PR-status JSON blob
+  into a "skill" and an audit sentence *about* a preference memory into that
+  preference. Rule extraction now skips lines that are a whole JSON value,
+  lines that cite a `mem_…` id while talking about memory, and lines over
+  2 KB. First runs also replay only the newest 200 turns, and the LLM context
+  is capped at 96 KB (tail kept), so a reset/backfill cannot overflow the
+  model context and silently degrade to the rule path.
 - **`server start` hands off to Homebrew's service manager.** On Homebrew
   installs, `memvault-cli server start` (the SessionStart hook's self-heal
   path) now runs `brew services restart memvault` instead of spawning a
