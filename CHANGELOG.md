@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency refresh.** Bumped `anyhow` 1.0.104 → 1.0.105, `clap` 4.6.9 →
+  4.6.10, and `rmcp` 3.11.0 → 3.12.0 in the Rust workspace; `vite` 8.3.8 →
+  8.4.0, `vitest` 5.1.1 → 5.1.2, `@types/node` 26.6.6 → 26.6.11, and
+  `@types/react` 19.3.0 → 19.3.3 in the dashboard (embedded web assets
+  resynced); `vitest` 5.1.1 → 5.1.2, `@types/node` 26.6.6 → 26.6.11, and
+  `typescript-eslint` 8.73.0 → 8.74.0 in the Obsidian plugin; and `vitest`
+  5.1.1 → 5.1.2 plus `@types/node` 26.6.6 → 26.6.11 in the dsh plugin.
+
 ### Fixed
 
 - **Rule-based extraction no longer mines payloads or memory bookkeeping.**
@@ -33,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   prompt now returns `unknown` unless the transcript itself shows the assistant
   performing or refusing that periodic action
   (`COMPLIANCE_JUDGE_PROMPT_VERSION` bumped to `literal_quote_v3`).
+
+### Security
+
+- **Critical cross-spawn advisory fixed in both npm plugins.** `cross-spawn`
+  resolved to 7.0.6 in the Obsidian and dsh lockfiles, which is vulnerable to
+  CVE-2026-137199 (GHSA-ghv9-86vm-4v8m): spawning a batch file on Windows
+  could inject commands. Both lockfiles now pin 7.1.2.
 
 ## [0.7.12] - 2026-11-26
 
