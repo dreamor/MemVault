@@ -708,6 +708,53 @@ mod tests {
         assert_eq!(terminal_state(&new_request).0, TerminalState::Resolved);
     }
 
+    #[tokio::test]
+    async fn automation_heartbeat_never_becomes_an_episode_task() {
+        let raw = [
+            user_row(
+                "<heartbeat>\n  <automation_id>automation</automation_id>\n  <instructions>\ncheck the ledger\n  </instructions>\n</heartbeat>",
+            ),
+            work_row("a"),
+            result_row("a", 0),
+        ]
+        .join("\n");
+        let ev = evidence_from_transcript(&raw);
+        assert_eq!(
+            ev.task, None,
+            "host envelope must not be selected as a task"
+        );
+        assert!(rule_infer(&raw).is_none());
+        // Even a confident LLM verdict cannot turn host plumbing into an
+        // episode: the guard runs before the judge is called.
+        let stub = StubLlm {
+            verdict: Ok(Some(JudgedOutcome {
+                status: OutcomeStatus::Success,
+                cause: None,
+                task_type: Some("monitor".to_string()),
+                confidence: 0.95,
+            })),
+        };
+        assert!(
+            infer_outcome_from_transcript(&raw, Some(&stub))
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn agents_preamble_packed_behind_environment_context_is_not_the_task() {
+        let raw = [
+            user_row(
+                "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>\n# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>\n\nadd a login page",
+            ),
+            work_row("a"),
+            result_row("a", 0),
+        ]
+        .join("\n");
+        let ev = evidence_from_transcript(&raw);
+        assert_eq!(ev.task.as_deref(), Some("add a login page"));
+    }
+
     #[test]
     fn host_only_goal_rows_cannot_overwrite_tool_error_or_create_corrections() {
         let raw = [
