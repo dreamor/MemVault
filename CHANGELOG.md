@@ -25,6 +25,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   watermark gap — a long offline period, a store reset, or a partial
   transcript path — therefore cannot spend the hook's 15-second budget
   rescanning old history, and the watermark self-heals to the real tail.
+- **One episode per request group.** A later Stop re-infers the same request;
+  its verdict can flip (success → failure) and its LLM-written cause always
+  differs. The session-scoped duplicate guard compared status and cause, so
+  those re-judgments appended a second episode plus a derived lesson for the
+  same request. When both records carry a request group, that group is now
+  the identity and the first verdict wins.
+- **Trivial chat turns no longer create success episodes.** A confident LLM
+  `success` on transcript-derived evidence is only recorded when the request
+  shows substance: at least one tool call, two assistant work events, or a
+  40-character task. Thresholds are configurable with
+  `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS`,
+  `MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS`, and
+  `MEMVAULT_HOOK_OUTCOME_MIN_TASK_CHARS` (0 disables an arm). Explicit host
+  API outcomes are unaffected.
+
+### Security
+
+- Bumped `rustix` 1.1.4 → 1.1.6 (RUSTSEC-2026-0486, unsound zero-length xattr
+  buffer) and `cookie` 0.18.2 → 0.18.3 (private-cookie nonce reuse across
+  forks). Updated the Obsidian plugin's `minimatch` override/lockfile to
+  11.0.10 (GHSA quadratic compile-time regression); `cargo audit` now reports
+  0 vulnerabilities and `npm audit` 0 in the plugin.
 
 ## [0.7.14] - 2026-12-01
 
