@@ -49,11 +49,12 @@ pub struct RecordedOutcome {
     /// successes crossed the distillation threshold for the first time.
     pub skill_draft_id: Option<String>,
     /// `Some(id)` when this outcome was already on record for the agent's
-    /// session (same task/status/cause): no episode row was written and the
-    /// returned `memory` is the pre-existing one. Session-scoped idempotency
-    /// — a host Stop hook fires once per assistant turn, so without this the
-    /// same inferred outcome would be appended over and over. Callers must
-    /// not re-run downstream reflection/effectiveness on a duplicate.
+    /// session (same request group, or for provenance-less callers the same
+    /// task/status/cause): no episode row was written and the returned
+    /// `memory` is the pre-existing one. Session-scoped idempotency — a host
+    /// Stop hook fires once per assistant turn, so without this the same
+    /// request would be appended over and over. Callers must not re-run
+    /// downstream reflection/effectiveness on a duplicate.
     pub duplicate_of: Option<String>,
 }
 
@@ -384,15 +385,31 @@ pub async fn record_outcome(
                 ..EpisodeFilter::default()
             })
             .await?;
+        // One episode per request group. Two Stops that re-infer the same
+        // group can disagree on status (success → failure) and always produce
+        // different LLM cause wording; treating those as new outcomes appended
+        // duplicate episodes and a derived lesson for the same request. When
+        // both sides carry a request group, that group alone is the identity —
+        // first verdict wins. Provenance-less (manual) callers keep the old
+        // task/status/cause comparison, so genuinely distinct manual outcomes
+        // still append.
         if let Some(dup) = existing.iter().find(|e| {
-            e.task == input.task
-                && same_request_group(
-                    e.outcome_provenance.as_ref(),
-                    input.outcome_provenance.as_ref(),
-                )
-                && e.status == input.status
-                && normalize_outcome_cause(e.cause.as_deref())
-                    == normalize_outcome_cause(input.cause.as_deref())
+            let same_group = matches!(
+                (e.outcome_provenance.as_ref(), input.outcome_provenance.as_ref()),
+                (Some(previous), Some(current))
+                    if !previous.task_seq_group.is_empty()
+                        && !current.task_seq_group.is_empty()
+                        && previous.task_seq_group == current.task_seq_group
+            );
+            same_group
+                || (e.task == input.task
+                    && same_request_group(
+                        e.outcome_provenance.as_ref(),
+                        input.outcome_provenance.as_ref(),
+                    )
+                    && e.status == input.status
+                    && normalize_outcome_cause(e.cause.as_deref())
+                        == normalize_outcome_cause(input.cause.as_deref()))
         }) {
             let memory = store.get(&dup.memory_id).await?;
             debug!(
@@ -996,6 +1013,46 @@ mod tests {
                 .len(),
             1,
             "exactly one episode row, not one per Stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_same_request_group_cannot_flip_into_a_second_episode() {
+        // Regression: the same request group was re-inferred on a later Stop,
+        // flipped success → failure, and appended a duplicate episode plus a
+        // derived lesson. The request group is the identity, not the verdict.
+        let store = SqliteStore::in_memory().unwrap();
+        let provenance = crate::models::OutcomeProvenance {
+            task_seq_group: vec![31167],
+            window_hash: "window-a".into(),
+            ..Default::default()
+        };
+
+        let mut first = input("refresh the plugin", OutcomeStatus::Success);
+        first.outcome_provenance = Some(provenance.clone());
+        let a = record_outcome(&store, first, None).await.unwrap();
+        assert!(a.duplicate_of.is_none());
+
+        let mut later = input("refresh the plugin", OutcomeStatus::Failure);
+        later.cause = Some("the final reply did something else".into());
+        later.outcome_provenance = Some(crate::models::OutcomeProvenance {
+            evidence_seq_group: vec![31167, 32000],
+            ..provenance
+        });
+        let b = record_outcome(&store, later, None).await.unwrap();
+        assert_eq!(
+            b.duplicate_of.as_deref(),
+            Some(a.memory.id.as_str()),
+            "a status flip on the same request group must not append"
+        );
+        assert_eq!(
+            store
+                .list_episodes(EpisodeFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "exactly one episode for the request group"
         );
     }
 
