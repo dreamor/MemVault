@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Automation heartbeats and host preamble can no longer become episodes.**
+  Codex delivers scheduled `<heartbeat>` automation turns with
+  `role: "user"`, and can pack an `<environment_context>` envelope into the
+  same text block as the AGENTS.md preamble. The heartbeat was therefore
+  selected as the session's task and auto-inferred into a `monitor`
+  episode; the env envelope also masked the AGENTS.md heading so the
+  preamble leaked through. Both envelopes are now stripped before request
+  grouping, a host-envelope-only payload fails the scaffolding check, and
+  outcome inference skips it even when an LLM judge returns a confident
+  verdict.
+
 ## [0.7.14] - 2026-12-01
 
 ### Changed

@@ -499,6 +499,9 @@ fn internal_goal_spans(lines: &[&str], structural: &[bool]) -> Vec<(usize, usize
 /// is independent of speaker role: legitimate reflections are AI-generated.
 /// Only definite internal scaffolding fails; quoted/ambiguous mentions do not.
 pub(crate) fn internal_contamination(text: &str) -> Option<&'static str> {
+    if is_host_context_only(text) {
+        return Some("host-injected context envelope");
+    }
     let mut text = text;
     // These are our exact bounded renderings, not arbitrary explanatory prose
     // before a tag. Every match strictly shortens the payload, so nested known
@@ -536,14 +539,38 @@ pub(crate) fn source_hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-const HOST_CONTEXT_TAGS: [(&str, &str); 3] = [
+const HOST_CONTEXT_TAGS: [(&str, &str); 4] = [
     ("<environment_context>", "</environment_context>"),
     ("<app-context>", "</app-context>"),
     (
         "<codex_apps_client_time_context>",
         "</codex_apps_client_time_context>",
     ),
+    // Scheduled-heartbeat automation turn. It arrives with `role: "user"` but
+    // carries the scheduler's saved instructions, not a human request.
+    ("<heartbeat>", "</heartbeat>"),
 ];
+
+/// True when `text` is nothing but one complete known host envelope (blank
+/// lines around it ignored). Host plumbing must never become a task, an
+/// episode, or a durable memory.
+pub(crate) fn is_host_context_only(text: &str) -> bool {
+    let lines: Vec<_> = text.lines().collect();
+    let structural = structural_lines(&lines);
+    let Some(start) = lines.iter().position(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let trimmed = lines[start].trim();
+    let Some((_open, close)) = HOST_CONTEXT_TAGS.iter().find(|(open, _)| trimmed == *open) else {
+        return false;
+    };
+    let Some(end) = ((start + 1)..lines.len())
+        .find(|index| structural[*index] && lines[*index].trim() == *close)
+    else {
+        return false;
+    };
+    lines[end + 1..].iter().all(|line| line.trim().is_empty())
+}
 
 fn trim_wrapper_separator(text: &str) -> &str {
     let spaces = text.bytes().take_while(|byte| *byte == b' ').count();
@@ -652,7 +679,48 @@ fn normalize_user_text(text: &str) -> String {
     let mut removed = vec![false; lines.len()];
     let mut replacements: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
-    if let Some(start) = lines.iter().position(|l| !l.trim().is_empty()) {
+    // Remove leading host envelopes first. Codex may put one in the same text
+    // block as the AGENTS.md preamble or the human request; heading detection
+    // below must run on what actually survives, otherwise the envelope's own
+    // first line masks the heading and the boilerplate leaks through.
+    for start in 0..lines.len() {
+        if removed[start] || lines[start].trim().is_empty() {
+            continue;
+        }
+        if !structural[start] {
+            break;
+        }
+        let trimmed = lines[start].trim();
+        let Some((open, close)) = HOST_CONTEXT_TAGS
+            .into_iter()
+            .find(|(open, _)| trimmed.starts_with(open))
+        else {
+            break;
+        };
+        if let Some(tail) = host_context_prefix(trimmed) {
+            if tail.trim().is_empty() {
+                removed[start] = true;
+            } else {
+                replacements.insert(start, tail);
+                break;
+            }
+        } else if trimmed == open {
+            if let Some(end) =
+                ((start + 1)..lines.len()).find(|j| structural[*j] && lines[*j].trim() == close)
+            {
+                removed[start..=end].fill(true);
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if let Some(start) = lines
+        .iter()
+        .enumerate()
+        .position(|(i, l)| !removed[i] && !l.trim().is_empty())
+    {
         if structural[start]
             && lines[start]
                 .trim()
@@ -698,39 +766,6 @@ fn normalize_user_text(text: &str) -> String {
             let request = ((end + 1)..lines.len())
                 .find(|index| structural[*index] && lines[*index].trim() == "## My request:");
             removed[start..=request.unwrap_or(end)].fill(true);
-        }
-    }
-    for start in 0..lines.len() {
-        if removed[start] || lines[start].trim().is_empty() {
-            continue;
-        }
-        if !structural[start] {
-            break;
-        }
-        let trimmed = lines[start].trim();
-        let Some((open, close)) = HOST_CONTEXT_TAGS
-            .into_iter()
-            .find(|(open, _)| trimmed.starts_with(open))
-        else {
-            break;
-        };
-        if let Some(tail) = host_context_prefix(trimmed) {
-            if tail.trim().is_empty() {
-                removed[start] = true;
-            } else {
-                replacements.insert(start, tail);
-                break;
-            }
-        } else if trimmed == open {
-            if let Some(end) =
-                ((start + 1)..lines.len()).find(|j| structural[*j] && lines[*j].trim() == close)
-            {
-                removed[start..=end].fill(true);
-            } else {
-                break;
-            }
-        } else {
-            break;
         }
     }
     let visible: Vec<_> = lines
@@ -1367,6 +1402,53 @@ mod tests {
         assert!(!text.contains("environment_context"));
         assert!(!text.contains("Response annotations"));
         assert!(text.contains("user: add a login page"));
+    }
+
+    #[test]
+    fn drops_automation_heartbeat_rows_and_never_treats_them_as_contamination_free_text() {
+        // Scheduler heartbeats arrive as `role: "user"` rows but carry the
+        // automation's saved instructions, not a human request. They must not
+        // become a turn (or an episode task) and must fail closed if they ever
+        // reach a write checkpoint.
+        let heartbeat = "<heartbeat>\n  <automation_id>automation</automation_id>\n  <instructions>\ncheck the ledger\n  </instructions>\n</heartbeat>";
+        let raw = concat!(
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<heartbeat>\n  <automation_id>automation</automation_id>\n  <instructions>\ncheck the ledger\n  </instructions>\n</heartbeat>"}]}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"All positions unchanged."}]}}"#,
+            "\n",
+        );
+        let parsed = parse_turns(raw);
+        assert_eq!(parsed.turns.len(), 1, "heartbeat must not be a user turn");
+        assert!(!transcript_to_text(raw).contains("user: "));
+        assert!(is_host_context_only(heartbeat));
+        assert_eq!(
+            internal_contamination(heartbeat),
+            Some("host-injected context envelope")
+        );
+    }
+
+    #[test]
+    fn heartbeat_keeps_real_text_appended_after_the_envelope() {
+        let raw = codex_user(
+            "<heartbeat>\n  <automation_id>automation</automation_id>\n</heartbeat>\n\nnow rotate the api key",
+        );
+        let parsed = parse_turns(&raw);
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].segments.join(" "), "now rotate the api key");
+    }
+
+    #[test]
+    fn strips_agents_preamble_that_follows_an_environment_envelope() {
+        // Codex can pack `<environment_context>` and the AGENTS.md preamble
+        // into one text block. Removing the envelope must expose the heading so
+        // the preamble is dropped too, instead of leaking into the episode task.
+        let text = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>\n# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>\n\nadd a login page";
+        let raw = codex_user(text);
+        let parsed = parse_turns(&raw);
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].segments.join(" "), "add a login page");
+        assert!(!transcript_to_text(&raw).contains("AGENTS.md"));
+        assert!(!transcript_to_text(&raw).contains("environment_context"));
     }
 
     #[test]
