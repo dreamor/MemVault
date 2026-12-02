@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   grouping, a host-envelope-only payload fails the scaffolding check, and
   outcome inference skips it even when an LLM judge returns a confident
   verdict.
+- **A stale extraction watermark can no longer replay an unbounded window.**
+  Stop-hook extraction already tail-truncated the transcript to 200 KB, but
+  every resume run now also keeps at most the newest 200 turns. A watermark
+  written from a partial/different transcript (observed stuck at a line index
+  from nine days earlier) therefore cannot spend the hook's 15-second budget
+  rescanning old history, and the watermark self-heals to the real tail.
 
 ## [0.7.14] - 2026-12-01
 
