@@ -51,6 +51,40 @@ pub const DEFAULT_MIN_FRICTION: u32 = 1;
 /// trusted" bar.
 pub const DEFAULT_MIN_LLM_CONFIDENCE: f64 = 0.6;
 
+/// A confident LLM `success` is only recorded when the request shows at
+/// least one of these signals. Otherwise it is a one-line chat turn ("好",
+/// "继续") and an episode would be pure review-queue noise. Each threshold
+/// reads its own env var; `0` disables that arm (and `0` on all three
+/// disables the gate).
+pub const DEFAULT_MIN_TOOL_CALLS: u32 = 1;
+pub const DEFAULT_MIN_WORK_EVENTS: u32 = 2;
+pub const DEFAULT_MIN_TASK_CHARS: usize = 40;
+
+fn env_threshold(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn has_substance(evidence: &OutcomeEvidence, task: &str) -> bool {
+    evidence.tool_calls
+        >= env_threshold(
+            "MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS",
+            DEFAULT_MIN_TOOL_CALLS,
+        )
+        || evidence.assistant_work_events
+            >= env_threshold(
+                "MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS",
+                DEFAULT_MIN_WORK_EVENTS,
+            )
+        || task.chars().count()
+            >= env_threshold(
+                "MEMVAULT_HOOK_OUTCOME_MIN_TASK_CHARS",
+                DEFAULT_MIN_TASK_CHARS as u32,
+            ) as usize
+}
+
 /// Longest task text kept from a transcript's opening turn — the rest is one
 /// human-written sentence or two, not a document to preserve in full.
 const TASK_MAX_LEN: usize = 200;
@@ -111,6 +145,13 @@ pub struct OutcomeEvidence {
     /// rule-floor's `cause` when present.
     pub terminal_detail: Option<String>,
     pub outcome_provenance: Option<OutcomeProvenance>,
+    /// Tool invocations attributed to the selected request group. Used to
+    /// decide whether a confident LLM `success` describes actual work or just
+    /// a one-line chat turn.
+    pub tool_calls: u32,
+    /// Assistant work rows (assistant messages or tool calls) attributed to
+    /// the selected request group.
+    pub assistant_work_events: u32,
 }
 
 /// Where an inferred outcome came from.
@@ -202,6 +243,16 @@ pub async fn infer_outcome(
                 if !safe_inferred_fields(judged.task_type.as_deref(), judged.cause.as_deref()) {
                     return None;
                 }
+                // A success verdict on a turn with no tool calls, one assistant
+                // message and a very short task is a chat turn, not an episode.
+                // Only transcript-derived evidence is gated: an explicit host
+                // API call (`outcome_provenance: None`) already chose to record.
+                if judged.status == OutcomeStatus::Success
+                    && evidence.outcome_provenance.is_some()
+                    && !has_substance(evidence, &task)
+                {
+                    return rule_infer_from_evidence(evidence);
+                }
                 return Some(InferredOutcome {
                     task_type: judged.task_type.or_else(|| infer_task_type(&task)),
                     task: truncate(&task, TASK_MAX_LEN),
@@ -261,6 +312,7 @@ pub fn evidence_from_transcript(raw: &str) -> OutcomeEvidence {
         };
     };
     let friction = friction::score_for_request(raw, &groups, group);
+    let (tool_calls, assistant_work_events) = work_signal(raw, &groups, group);
     OutcomeEvidence {
         task: Some(task),
         retry_hits: signal(&friction, "retry"),
@@ -269,7 +321,51 @@ pub fn evidence_from_transcript(raw: &str) -> OutcomeEvidence {
         terminal,
         terminal_detail,
         outcome_provenance: Some(provenance),
+        tool_calls,
+        assistant_work_events,
     }
+}
+
+/// Count tool calls and assistant work rows that belong to `group`. Only the
+/// rows the request actually owns are counted, so a retry-heavy neighbour
+/// cannot make a one-line chat turn look substantive.
+fn work_signal(raw: &str, groups: &transcript::RequestGroups, group: usize) -> (u32, u32) {
+    use std::collections::HashSet;
+
+    let rows: HashSet<usize> = groups.selected_rows(group).into_iter().collect();
+    let mut tool_calls = 0u32;
+    let mut assistant_work_events = 0u32;
+    for (seq, line) in raw.lines().enumerate() {
+        if !rows.contains(&seq) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(payload) = friction::codex_payload(&value) {
+            match payload.get("type").and_then(Value::as_str) {
+                Some("function_call") => {
+                    tool_calls += 1;
+                    assistant_work_events += 1;
+                }
+                Some("message")
+                    if payload.get("role").and_then(Value::as_str) == Some("assistant") =>
+                {
+                    assistant_work_events += 1;
+                }
+                _ => {}
+            }
+        } else if value.get("type").and_then(Value::as_str) == Some("assistant") {
+            assistant_work_events += 1;
+            if let Some(blocks) = value["message"]["content"].as_array() {
+                tool_calls += blocks
+                    .iter()
+                    .filter(|block| block["type"].as_str() == Some("tool_use"))
+                    .count() as u32;
+            }
+        }
+    }
+    (tool_calls, assistant_work_events)
 }
 
 /// Fail closed on definite internal scaffolding, logging only a reason and
@@ -1396,6 +1492,8 @@ mod tests {
         OutcomeEvidence {
             task: Some("deploy the checkout service".to_string()),
             terminal: TerminalState::Resolved,
+            tool_calls: 1,
+            assistant_work_events: 1,
             ..Default::default()
         }
     }
@@ -1458,6 +1556,55 @@ mod tests {
         };
         let inferred = infer_outcome(&ev, "synthetic", Some(&stub)).await.unwrap();
         assert_eq!(inferred.outcome_provenance, ev.outcome_provenance);
+    }
+
+    #[tokio::test]
+    async fn llm_success_without_substance_is_not_an_episode() {
+        // One-line chat turn: no tools, one assistant message, two-char task.
+        let ev = OutcomeEvidence {
+            task: Some("好".to_string()),
+            terminal: TerminalState::Resolved,
+            assistant_work_events: 1,
+            outcome_provenance: Some(OutcomeProvenance {
+                task_seq_group: vec![0],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let stub = StubLlm {
+            verdict: Ok(Some(JudgedOutcome {
+                status: OutcomeStatus::Success,
+                cause: None,
+                task_type: None,
+                confidence: 0.95,
+            })),
+        };
+        assert!(
+            infer_outcome(&ev, "ctx", Some(&stub)).await.is_none(),
+            "a confident success on a trivial turn must not create an episode"
+        );
+    }
+
+    #[test]
+    fn work_signal_counts_only_the_selected_requests_work() {
+        let raw = [
+            user_row("Task A: build"),
+            work_row("a"),
+            result_row("a", 0),
+            user_row("Task B: deploy"),
+            work_row("b1"),
+            result_row("b1", 0),
+            work_row("b2"),
+            result_row("b2", 0),
+        ]
+        .join("\n");
+        let groups = transcript::request_groups(&raw);
+        let group = groups.selected_group().unwrap();
+        let (tool_calls, work_events) = work_signal(&raw, &groups, group);
+        assert_eq!(tool_calls, 2);
+        assert_eq!(work_events, 2);
+        let ev = evidence_from_transcript(&raw);
+        assert_eq!((ev.tool_calls, ev.assistant_work_events), (2, 2));
     }
 
     #[tokio::test]

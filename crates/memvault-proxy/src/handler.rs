@@ -919,6 +919,10 @@ impl ProxyHandler {
             correction_hits: params.evidence.correction_hits,
             terminal,
             terminal_detail: params.evidence.terminal_detail,
+            // Host-supplied evidence is explicit, not transcript-derived; the
+            // substance gate only applies to the Stop-hook path.
+            tool_calls: 0,
+            assistant_work_events: 0,
         };
 
         // Reuse the extractor's own lazily-probed LLM instance rather than

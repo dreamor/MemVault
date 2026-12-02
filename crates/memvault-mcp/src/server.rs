@@ -1246,6 +1246,10 @@ impl MemVaultMcp {
             correction_hits: params.evidence.correction_hits,
             terminal,
             terminal_detail: params.evidence.terminal_detail,
+            // Host-supplied evidence is explicit, not transcript-derived; the
+            // substance gate only applies to the Stop-hook path.
+            tool_calls: 0,
+            assistant_work_events: 0,
         };
 
         let llm = self.llm_extractor.get().await;
