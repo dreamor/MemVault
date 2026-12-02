@@ -1210,9 +1210,12 @@ fn text_speaker_role(text: &str) -> SourceRole {
     }
 }
 
-/// Cap on turns replayed when a hook has no watermark to resume from. A
-/// transcript is append-only, so the tail is the relevant window.
-const FIRST_RUN_MAX_SEGMENTS: usize = 200;
+/// Cap on turns replayed by one Stop-hook run, with or without a watermark.
+/// A transcript is append-only, so the tail is the relevant window; a stale
+/// watermark (store reset, truncated/partial transcript path, or a writer that
+/// reused a session id) must not turn one hook firing into a thousands-of-turns
+/// replay that burns the 15-second budget and floods the review inbox.
+const HOOK_MAX_SEGMENTS: usize = 200;
 
 /// Upper bound on the transcript text sent to one extraction call. A
 /// reset/backfill can hand over a very large tail; overflowing the model
@@ -1221,11 +1224,27 @@ const FIRST_RUN_MAX_SEGMENTS: usize = 200;
 /// reporting on while staying inside a normal context window.
 const LLM_CONTEXT_MAX_BYTES: usize = 96_000;
 
-/// Keep only the newest [`FIRST_RUN_MAX_SEGMENTS`] turns of a first run.
-fn cap_first_run_segments(segments: &mut Vec<(usize, SourceRole, String)>) {
-    if segments.len() > FIRST_RUN_MAX_SEGMENTS {
-        segments.drain(..segments.len() - FIRST_RUN_MAX_SEGMENTS);
+/// Keep only the newest [`HOOK_MAX_SEGMENTS`] turns of one hook run.
+fn cap_hook_segments(segments: &mut Vec<(usize, SourceRole, String)>) {
+    if segments.len() > HOOK_MAX_SEGMENTS {
+        segments.drain(..segments.len() - HOOK_MAX_SEGMENTS);
     }
+}
+
+/// Select the turns a Stop-hook run should process: everything after the
+/// watermark, bounded to the newest [`HOOK_MAX_SEGMENTS`] turns. The bound is
+/// applied on resume runs too, so a stale watermark cannot turn one firing
+/// into a thousands-of-turns replay.
+fn resume_window(
+    segments: Vec<(usize, SourceRole, String)>,
+    prior_last_seq: Option<usize>,
+) -> Vec<(usize, SourceRole, String)> {
+    let mut segments: Vec<_> = segments
+        .into_iter()
+        .filter(|(seq, _, _)| prior_last_seq.is_none_or(|last| *seq > last))
+        .collect();
+    cap_hook_segments(&mut segments);
+    segments
 }
 
 fn resolve_extract_text(
@@ -3022,19 +3041,13 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     .map(|w| w.last_seq),
                 None => None,
             };
-            let mut segments: Vec<_> = segments
-                .into_iter()
-                .filter(|(seq, _, _)| prior_last_seq.is_none_or(|last| *seq > last))
-                .collect();
-            // A missing watermark (first hook run after install, or after a
-            // store reset) must not replay a months-long transcript: the rule
-            // path would mine every historic turn at once and the LLM context
-            // would overflow, which is exactly how low-quality drafts got
-            // produced. Only the most recent turns are what a Stop hook is
-            // actually reporting on; keep that tail.
-            if prior_last_seq.is_none() {
-                cap_first_run_segments(&mut segments);
-            }
+            // A missing or stale watermark must not replay a months-long
+            // transcript: the rule path would mine every historic turn at once,
+            // the LLM context would overflow, and the hook's 15-second budget
+            // would be spent on old turns. Only the most recent turns are what
+            // a Stop hook is actually reporting on; keep that tail on every
+            // run, not just the first one.
+            let segments = resume_window(segments, prior_last_seq);
             let new_max_seq = segments.iter().map(|(seq, _, _)| *seq).max();
 
             // Only the hook's automatic path may contact a configured LLM.
@@ -6882,23 +6895,39 @@ mod tests {
     }
 
     #[test]
-    fn test_cap_first_run_segments_keeps_tail() {
-        let mut segments: Vec<(usize, SourceRole, String)> = (0..(FIRST_RUN_MAX_SEGMENTS + 25))
+    fn test_cap_hook_segments_keeps_tail() {
+        let mut segments: Vec<(usize, SourceRole, String)> = (0..(HOOK_MAX_SEGMENTS + 25))
             .map(|i| (i, SourceRole::User, format!("turn {i}")))
             .collect();
-        cap_first_run_segments(&mut segments);
-        assert_eq!(segments.len(), FIRST_RUN_MAX_SEGMENTS);
+        cap_hook_segments(&mut segments);
+        assert_eq!(segments.len(), HOOK_MAX_SEGMENTS);
         assert_eq!(segments.first().map(|s| s.0), Some(25));
-        assert_eq!(
-            segments.last().map(|s| s.0),
-            Some(FIRST_RUN_MAX_SEGMENTS + 24)
-        );
+        assert_eq!(segments.last().map(|s| s.0), Some(HOOK_MAX_SEGMENTS + 24));
 
-        // A short first run is untouched.
+        // A short run is untouched.
         let mut short: Vec<(usize, SourceRole, String)> =
             vec![(0, SourceRole::User, "one".to_string())];
-        cap_first_run_segments(&mut short);
+        cap_hook_segments(&mut short);
         assert_eq!(short.len(), 1);
+    }
+
+    #[test]
+    fn test_resume_window_bounds_a_stale_watermark() {
+        // A watermark written from another/partial transcript can be far
+        // behind the real file. Even then, one Stop firing processes at most
+        // the newest window instead of replaying thousands of turns.
+        let segments: Vec<(usize, SourceRole, String)> = (0..500)
+            .map(|i| (i, SourceRole::User, format!("turn {i}")))
+            .collect();
+        let window = resume_window(segments.clone(), Some(10));
+        assert_eq!(window.len(), HOOK_MAX_SEGMENTS);
+        assert_eq!(window.first().map(|s| s.0), Some(300));
+        assert_eq!(window.last().map(|s| s.0), Some(499));
+
+        // Normal incremental runs below the bound are untouched.
+        let window = resume_window(segments[430..].to_vec(), Some(429));
+        assert_eq!(window.len(), 70);
+        assert_eq!(window.first().map(|s| s.0), Some(430));
     }
 
     #[tokio::test]
