@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Documentation
+
+- Synced the environment-variable reference and runbook with the code:
+  documented the three `MEMVAULT_HOOK_OUTCOME_MIN_*` substance-gate knobs
+  (tool calls / assistant work events / task characters) in `.env.example`,
+  `README.md`, `README.zh-CN.md`, and `CONTRIBUTING.md`, and corrected the
+  `memvault-cli` subcommand count in `docs/RUNBOOK.md` from 44 to 43.
+
 ## [0.7.16] - 2026-12-03
 
 ### Fixed

@@ -399,6 +399,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` | Stop hook 触发的 `extract` 落库所需的最低摩擦分(工具重试出错 / 拒绝工具调用 / 会话中纠正);设为 `0` 关闭门控,退回"每次 Stop 都抽取"的旧行为 | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Stop hook 的 `outcome --infer` 记录 `Resolved` 所需的最低摩擦分;`0` 关闭该下限(与 `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` 同构) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | 接受 LLM 判定(而非规则下限)所需的 `outcome --infer` 最低置信度 | `0.6` |
+| `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` / `_MIN_WORK_EVENTS` / `_MIN_TASK_CHARS` | 置信 LLM `success` 的"实质工作"门槛:请求至少满足其一——N 次工具调用(默认 1)、N 个 assistant 工作事件(默认 2)、任务文本至少 N 字符(默认 40)才记录为 episode,否则跳过;每项设 `0` 可单独关闭,显式宿主 API 上报的 outcome 不受影响 | `1` / `2` / `40` |
 | `MEMVAULT_HOOK_COMPLIANCE` | 设为 `1` 时,`SessionEnd` 只把本次注入的 pending 合规行写入持久队列后立即返回;由常驻 REST server 的后台 worker 稍后判定。transcript 缺失、无 LLM、报错或超时都会把剩余行记为 `unknown`,绝不伪造 `followed` | `1` |
 | `MEMVAULT_COMPLIANCE_WORKER_TIMEOUT_SECS` | 合规 worker 单个 job 的判定上限秒数;超时后剩余行记为 `unknown` | `300` |
 | `MEMVAULT_COMPLIANCE_WORKER_POLL_MS` | 合规 worker 空闲时的轮询间隔(毫秒) | `1000` |

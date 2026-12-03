@@ -162,6 +162,9 @@ We use a PR-centric collaboration model:
 | `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` | No | Minimum friction score (tool retries, rejected calls, mid-session corrections) a Stop-hook `extract` must reach before saving anything; `0` disables the gate | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | No | Minimum friction score for a Stop-hook `outcome --infer` to record a `Resolved` session; `0` disables the floor | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | No | Minimum LLM-judge confidence to accept its `outcome --infer` verdict over the rule floor | `0.6` |
+| `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` | No | Substance gate: a confident LLM `success` is recorded only when the request has at least this many tool calls (one of three OR-ed arms; `0` disables this arm) | `1` |
+| `MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS` | No | Substance gate: minimum assistant work events for a confident LLM `success` to be recorded (`0` disables this arm) | `2` |
+| `MEMVAULT_HOOK_OUTCOME_MIN_TASK_CHARS` | No | Substance gate: minimum task-text length (characters) for a confident LLM `success` to be recorded (`0` disables this arm) | `40` |
 | `MEMVAULT_HOOK_DEBUG` | No | `1` writes host-hook diagnostics to `${TMPDIR:-/tmp}/memvault-hook.log` | (off) |
 | `MEMVAULT_FORGET_AUTO_ENABLED` | No | Background auto-forget: permanently purge memories archived longer than the retention window (irreversible — unlike decay's reversible archiving) | `false` |
 | `MEMVAULT_FORGET_RETENTION_DAYS` | No | Archived-retention window (days) for the auto-forget sweep | `90` |
