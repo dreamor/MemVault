@@ -461,8 +461,15 @@ fn terminal_state(raw: &str) -> (TerminalState, Option<String>) {
     let mut human_turns_seen: u32 = 0;
     let mut codex_assistant_seen = false;
     let mut last: Option<(LastEvent, Option<String>)> = None;
+    let event_prompts = transcript::codex_event_human_prompts(raw);
+    let event_mode = event_prompts.is_some();
+    let event_prompts: HashMap<usize, String> = event_prompts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|prompt| (prompt.seq, prompt.text))
+        .collect();
 
-    for line in raw.lines() {
+    for (seq, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -471,6 +478,13 @@ fn terminal_state(raw: &str) -> (TerminalState, Option<String>) {
             continue;
         };
         if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(text) = event_prompts.get(&seq) {
+            let bad =
+                codex_assistant_seen && friction::contains_any(text, friction::CORRECTION_KEYWORDS);
+            let detail = bad.then(|| truncate(text, 160));
+            last = Some((LastEvent::Human { bad }, detail));
             continue;
         }
         // Codex rows first, for the same reason `friction::score` does: their
@@ -500,6 +514,9 @@ fn terminal_state(raw: &str) -> (TerminalState, Option<String>) {
                 }
                 Some("message") => match payload.get("role").and_then(Value::as_str) {
                     Some("user") => {
+                        if event_mode {
+                            continue;
+                        }
                         let Some(text) = transcript::normalize_user_row(&value) else {
                             continue;
                         };
@@ -748,6 +765,30 @@ mod tests {
         serde_json::json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":format!("Chunk ID: synthetic\nWall time: 0\nProcess exited with code {code}\nOutput:\nsynthetic result")}}).to_string()
     }
 
+    fn event_task_started(turn_id: &str, trigger: &str) -> String {
+        serde_json::json!({
+            "type":"event_msg",
+            "payload":{
+                "type":"task_started",
+                "turn_id":turn_id,
+                "turn_attribution":{"turn_id":turn_id,"turn_trigger":trigger}
+            }
+        })
+        .to_string()
+    }
+
+    fn event_user_message(turn_id: &str, text: &str) -> String {
+        serde_json::json!({
+            "type":"event_msg",
+            "payload":{
+                "type":"item_completed",
+                "turn_id":turn_id,
+                "item":{"type":"UserMessage","content":[{"type":"text","text":text}]}
+            }
+        })
+        .to_string()
+    }
+
     #[test]
     fn latest_worked_request_group_owns_failure_not_the_opening_task() {
         let rows = [
@@ -849,6 +890,53 @@ mod tests {
         .join("\n");
         let ev = evidence_from_transcript(&raw);
         assert_eq!(ev.task.as_deref(), Some("add a login page"));
+    }
+
+    #[test]
+    fn codex_event_prompt_is_the_task_and_agents_row_is_ignored() {
+        let raw = [
+            event_task_started("turn-1", "composer"),
+            user_row(
+                "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>",
+            ),
+            event_user_message("turn-1", "deploy the checkout service"),
+            work_row("a"),
+            result_row("a", 1),
+        ]
+        .join("\n");
+
+        let ev = evidence_from_transcript(&raw);
+        assert_eq!(ev.task.as_deref(), Some("deploy the checkout service"));
+        let provenance = ev.outcome_provenance.as_ref().unwrap();
+        assert_eq!(provenance.task_seq_group, vec![2]);
+        assert!(!provenance.evidence_seq_group.contains(&1));
+        assert_eq!(ev.terminal, TerminalState::UnresolvedToolError);
+        assert_eq!(
+            rule_infer(&raw).unwrap().task,
+            "deploy the checkout service"
+        );
+        let judge = judge_context_from_transcript(&raw, &ev);
+        assert!(judge.contains("deploy the checkout service"));
+        assert!(!judge.contains("AGENTS.md"));
+    }
+
+    #[test]
+    fn code_review_event_turn_cannot_produce_a_task_or_episode() {
+        let review = "## Code review guidelines:\n# Review Guidelines\n\nReview the change.";
+        let raw = [
+            event_task_started("turn-review", "code_review"),
+            user_row("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>"),
+            user_row(review),
+            event_user_message("turn-review", review),
+            work_row("a"),
+            result_row("a", 0),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Review complete."}]}}).to_string(),
+        ]
+        .join("\n");
+
+        let ev = evidence_from_transcript(&raw);
+        assert_eq!(ev.task, None);
+        assert!(rule_infer(&raw).is_none());
     }
 
     #[test]

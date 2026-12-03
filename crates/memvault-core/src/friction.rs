@@ -197,6 +197,13 @@ fn score_owned(
     let mut retry_hits = 0u32;
     let mut rejection_hits = 0u32;
     let mut correction_hits = 0u32;
+    let event_prompts = crate::transcript::codex_event_human_prompts(raw);
+    let event_mode = event_prompts.is_some();
+    let event_prompts: HashMap<usize, String> = event_prompts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|prompt| (prompt.seq, prompt.text))
+        .collect();
 
     for (seq, line) in raw.lines().enumerate().take(end_seq.saturating_add(1)) {
         let in_window = seq >= start_seq;
@@ -210,6 +217,15 @@ fn score_owned(
             continue;
         };
         if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(text) = event_prompts.get(&seq) {
+            // Codex event prompts are the canonical human text. Count their
+            // correction signals exactly once; the mirrored response_item
+            // user row is host scaffolding in event mode and is skipped below.
+            if count_prose && codex_assistant_seen && contains_any(text, CORRECTION_KEYWORDS) {
+                correction_hits += 1;
+            }
             continue;
         }
         // Codex rows are matched first: a `response_item` row nests its
@@ -244,6 +260,9 @@ fn score_owned(
                     }
                 }
                 Some("message") if payload.get("role").and_then(Value::as_str) == Some("user") => {
+                    if event_mode {
+                        continue;
+                    }
                     // Only feedback on something the agent already produced is
                     // a correction: leading host-injected context and the whole
                     // opening prompt (however many rows it spans) precede the
@@ -905,6 +924,44 @@ mod tests {
             "\n",
         );
         let result = score(raw);
+        assert_eq!(signal(&result, "correction"), 1);
+    }
+
+    #[test]
+    fn codex_event_prompt_is_counted_once_and_agents_row_is_ignored() {
+        let task_started = |turn_id: &str| {
+            serde_json::json!({
+                "type":"event_msg",
+                "payload":{
+                    "type":"task_started",
+                    "turn_id":turn_id,
+                    "turn_attribution":{"turn_id":turn_id,"turn_trigger":"composer"}
+                }
+            })
+            .to_string()
+        };
+        let event_user = |turn_id: &str, text: &str| {
+            serde_json::json!({
+                "type":"event_msg",
+                "payload":{
+                    "type":"item_completed",
+                    "turn_id":turn_id,
+                    "item":{"type":"UserMessage","content":[{"type":"text","text":text}]}
+                }
+            })
+            .to_string()
+        };
+        let raw = [
+            task_started("t1"),
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n\n<INSTRUCTIONS>\nwait, no\n</INSTRUCTIONS>"}]}}"##.to_string(),
+            event_user("t1", "add a login page"),
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}"#.to_string(),
+            task_started("t2"),
+            event_user("t2", "等一下，不对，不是这样，改回去"),
+        ]
+        .join("\n");
+
+        let result = score(&raw);
         assert_eq!(signal(&result, "correction"), 1);
     }
 
