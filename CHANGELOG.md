@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex App event prompts are now the task source.** Codex now writes the
+  real composer message to `event_msg` as a `UserMessage` while the mirrored
+  `response_item` user row can contain `# AGENTS.md instructions` without the
+  old `for <path>` suffix, plus review guidelines and other host scaffolding.
+  Transcript parsing, request grouping, friction scoring, and outcome
+  inference now prefer composer event prompts, exclude explicit
+  `code_review`/non-composer turns, and structurally recognize an AGENTS.md
+  heading followed by a complete `<INSTRUCTIONS>` block for legacy
+  transcripts. Review sub-sessions can no longer become an episode task.
+
 ## [0.7.15] - 2026-12-02
 
 ### Fixed
