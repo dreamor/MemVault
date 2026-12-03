@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.16] - 2026-12-03
+
 ### Fixed
 
 - **Codex App event prompts are now the task source.** Codex now writes the
@@ -4026,7 +4028,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `memvault-mcp` MCP server (stdio, 8 tools + 2 resources), `memvault-cli` (11 subcommands), web dashboard, VS Code extension and Obsidian plugin.
   - Hybrid retrieval (keyword + vector via RRF), per-agent registry with namespace/tag filtering, MUST/REF injection formats, dedup/decay/archive pipeline, and multi-agent shared storage (SQLite + LanceDB).
 
-[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.15...HEAD
+[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.16...HEAD
+[0.7.16]: https://github.com/dreamor/memvault/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/dreamor/memvault/compare/v0.7.14...v0.7.15
 [0.7.14]: https://github.com/dreamor/memvault/compare/v0.7.12...v0.7.14
 [0.7.11]: https://github.com/dreamor/memvault/compare/v0.7.10...v0.7.11
