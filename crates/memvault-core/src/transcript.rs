@@ -46,6 +46,88 @@ pub struct TurnParse {
     pub recognized: bool,
 }
 
+/// One user-authored prompt carried by Codex's event stream rather than a
+/// `response_item` row. Codex emits both representations; the event stream is
+/// the canonical source because it contains only actual composer messages,
+/// while `response_item` also carries host-injected AGENTS/environment text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodexEventPrompt {
+    /// 0-based line index of the `event_msg` row.
+    pub seq: usize,
+    pub text: String,
+}
+
+/// Extract Codex's composer-authored user prompts from `event_msg` rows.
+///
+/// Returns `None` when the transcript has no Codex `task_started` events, so
+/// older/other hosts keep using [`parse_turns`]. Once Codex event data is
+/// present, an empty vector is authoritative: review-subagent and automation
+/// turns have explicit non-composer triggers and must not be treated as human
+/// tasks. A missing trigger is retained for forward compatibility.
+pub(crate) fn codex_event_human_prompts(raw: &str) -> Option<Vec<CodexEventPrompt>> {
+    use std::collections::HashMap;
+
+    let mut triggers: HashMap<String, String> = HashMap::new();
+    let mut prompts: Vec<(usize, String, String)> = Vec::new();
+    let mut saw_task_started = false;
+
+    for (seq, line) in raw.lines().enumerate() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
+        if value.get("type").and_then(serde_json::Value::as_str) != Some("event_msg") {
+            continue;
+        }
+        let payload = &value["payload"];
+        match payload.get("type").and_then(serde_json::Value::as_str) {
+            Some("task_started") => {
+                saw_task_started = true;
+                let turn_id = payload.get("turn_id").and_then(serde_json::Value::as_str);
+                let trigger = payload
+                    .get("turn_attribution")
+                    .and_then(|attribution| attribution.get("turn_trigger"))
+                    .and_then(serde_json::Value::as_str);
+                if let (Some(turn_id), Some(trigger)) = (turn_id, trigger) {
+                    triggers.insert(turn_id.to_string(), trigger.to_string());
+                }
+            }
+            Some("item_completed") => {
+                let item = &payload["item"];
+                if item.get("type").and_then(serde_json::Value::as_str) != Some("UserMessage") {
+                    continue;
+                }
+                let text = content_texts(&item["content"]).join("\n");
+                if text.is_empty() {
+                    continue;
+                }
+                let turn_id = payload
+                    .get("turn_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                prompts.push((seq, turn_id, text));
+            }
+            _ => {}
+        }
+    }
+
+    saw_task_started.then(|| {
+        prompts
+            .into_iter()
+            .filter(|(_, turn_id, _)| {
+                let trigger = triggers.get(turn_id).map(String::as_str);
+                // Codex's real composer turns identify themselves as
+                // `composer`; review/subagent/automation turns do not. Keep a
+                // missing trigger as human for compatibility with older
+                // event schemas, but fail closed on an explicit non-composer
+                // classification.
+                trigger.is_none_or(|trigger| trigger == "composer")
+            })
+            .map(|(seq, _, text)| CodexEventPrompt { seq, text })
+            .collect()
+    })
+}
+
 /// Parse raw transcript file contents into structured turns.
 ///
 /// Same tolerant contract as [`transcript_to_text`]: one unparseable line
@@ -53,7 +135,19 @@ pub struct TurnParse {
 /// tool-only assistant turns) are skipped without breaking `seq` — the
 /// index stays the *line* index so later appends remain addressable.
 pub fn parse_turns(raw: &str) -> TurnParse {
-    let mut out = TurnParse::default();
+    // Codex App writes the canonical human prompt to `event_msg` as a
+    // composer `UserMessage`, while the mirrored `response_item` user row is
+    // polluted with AGENTS.md/environment/review scaffolding. When the event
+    // stream exists, it is authoritative for human turns: an empty prompt set
+    // still means "recognized, but no human task" (review/automation), never a
+    // reason to fall back to injected `response_item` text.
+    let event_prompts = codex_event_human_prompts(raw);
+    let event_mode = event_prompts.is_some();
+    let mut event_prompts = event_prompts.unwrap_or_default().into_iter().peekable();
+    let mut out = TurnParse {
+        recognized: event_mode,
+        turns: Vec::new(),
+    };
     for (idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -62,6 +156,18 @@ pub fn parse_turns(raw: &str) -> TurnParse {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
             continue;
         };
+        if event_prompts.peek().is_some_and(|prompt| prompt.seq == idx) {
+            let prompt = event_prompts.next().expect("peeked event prompt");
+            let text = prompt.text.trim();
+            if !text.is_empty() {
+                out.turns.push(TraceTurn {
+                    seq: idx,
+                    role: TurnRole::User,
+                    segments: vec![text.to_string()],
+                });
+            }
+            continue;
+        }
         // Two host shapes are recognized: Claude Code's top-level
         // user/assistant rows and Codex's `response_item` rows wrapping a
         // message payload. Everything else — sidechain entries, Codex
@@ -84,6 +190,13 @@ pub fn parse_turns(raw: &str) -> TurnParse {
             // anything else as unknown rather than inventing a third role.
             _ => continue,
         };
+        // In Codex event mode every human message comes from the event stream.
+        // The mirrored response_item user rows are host context (AGENTS.md,
+        // review guidelines, environment), so retaining them here would
+        // re-introduce exactly what the event prompt is meant to replace.
+        if event_mode && !claude && role == TurnRole::User {
+            continue;
+        }
         let content = if claude {
             &value["message"]["content"]
         } else {
@@ -308,6 +421,13 @@ pub(crate) fn request_groups(raw: &str) -> RequestGroups {
 
     let mut out = RequestGroups::default();
     let mut calls: HashMap<String, usize> = HashMap::new();
+    let event_prompts = codex_event_human_prompts(raw);
+    let event_mode = event_prompts.is_some();
+    let event_prompts: HashMap<usize, String> = event_prompts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|prompt| (prompt.seq, prompt.text))
+        .collect();
     for (seq, line) in raw.lines().enumerate() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -315,7 +435,33 @@ pub(crate) fn request_groups(raw: &str) -> RequestGroups {
         if value["isSidechain"].as_bool() == Some(true) {
             continue;
         }
+        if let Some(text) = event_prompts.get(&seq) {
+            // `item_completed` is one event per composer message, not the
+            // split-row representation Codex used to write. Open a fresh
+            // request group so two consecutive prompts cannot be merged into
+            // one task/episode.
+            let group = out.groups.len();
+            out.groups.push(RequestGroup {
+                seqs: vec![seq],
+                texts: vec![text.trim().to_string()],
+                format: "codex_rollout",
+            });
+            out.pending = Some(group);
+            out.prose_groups.insert(seq, group);
+            out.note_row(seq, group);
+            out.last_result = None;
+            out.last_seq = Some(seq);
+            continue;
+        }
         let codex = crate::friction::codex_payload(&value);
+        if event_mode
+            && codex.is_some_and(|payload| {
+                payload.get("type").and_then(serde_json::Value::as_str) == Some("message")
+                    && payload.get("role").and_then(serde_json::Value::as_str) == Some("user")
+            })
+        {
+            continue;
+        }
         let results = if let Some(payload) = codex {
             crate::friction::codex_tool_result(payload).map(|result| vec![result])
         } else if value["type"].as_str() == Some("user") {
@@ -551,6 +697,32 @@ const HOST_CONTEXT_TAGS: [(&str, &str); 4] = [
     ("<heartbeat>", "</heartbeat>"),
 ];
 
+/// The end line of a leading Codex instruction preamble. Codex has emitted
+/// both `# AGENTS.md instructions for /repo` and `# AGENTS.md instructions`;
+/// future variants may change the suffix again. Recognize the structural
+/// shape (an AGENTS heading plus a complete `<INSTRUCTIONS>` block) instead of
+/// pinning one exact title string.
+fn instruction_preamble_end(lines: &[&str], structural: &[bool], start: usize) -> Option<usize> {
+    if !structural.get(start).copied().unwrap_or(false) {
+        return None;
+    }
+    let heading = lines.get(start)?.trim().to_ascii_lowercase();
+    let heading = heading.strip_prefix("# ")?.trim();
+    if !heading.contains("agents.md") {
+        return None;
+    }
+    let open = ((start + 1)..lines.len())
+        .find(|index| structural[*index] && lines[*index].trim() == "<INSTRUCTIONS>")?;
+    if lines[start + 1..open]
+        .iter()
+        .any(|line| !line.trim().is_empty())
+    {
+        return None;
+    }
+    ((open + 1)..lines.len())
+        .find(|index| structural[*index] && lines[*index].trim() == "</INSTRUCTIONS>")
+}
+
 /// True when `text` is nothing but one complete known host envelope (blank
 /// lines around it ignored). Host plumbing must never become a task, an
 /// episode, or a durable memory.
@@ -560,6 +732,11 @@ pub(crate) fn is_host_context_only(text: &str) -> bool {
     let Some(start) = lines.iter().position(|line| !line.trim().is_empty()) else {
         return false;
     };
+    if let Some(end) = instruction_preamble_end(&lines, &structural, start)
+        && lines[end + 1..].iter().all(|line| line.trim().is_empty())
+    {
+        return true;
+    }
     let trimmed = lines[start].trim();
     let Some((_open, close)) = HOST_CONTEXT_TAGS.iter().find(|(open, _)| trimmed == *open) else {
         return false;
@@ -721,15 +898,7 @@ fn normalize_user_text(text: &str) -> String {
         .enumerate()
         .position(|(i, l)| !removed[i] && !l.trim().is_empty())
     {
-        if structural[start]
-            && lines[start]
-                .trim()
-                .starts_with("# AGENTS.md instructions for ")
-            && let Some(open) = ((start + 1)..lines.len())
-                .find(|j| structural[*j] && lines[*j].trim() == "<INSTRUCTIONS>")
-            && let Some(end) = ((open + 1)..lines.len())
-                .find(|j| structural[*j] && lines[*j].trim() == "</INSTRUCTIONS>")
-        {
+        if let Some(end) = instruction_preamble_end(&lines, &structural, start) {
             removed[start..=end].fill(true);
         }
         let heading = lines[start].trim();
@@ -931,6 +1100,30 @@ mod tests {
 
     fn codex_user(text: &str) -> String {
         serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}).to_string()
+    }
+
+    fn event_task_started(turn_id: &str, trigger: &str) -> String {
+        serde_json::json!({
+            "type":"event_msg",
+            "payload":{
+                "type":"task_started",
+                "turn_id":turn_id,
+                "turn_attribution":{"turn_id":turn_id,"turn_trigger":trigger}
+            }
+        })
+        .to_string()
+    }
+
+    fn event_user_message(turn_id: &str, text: &str) -> String {
+        serde_json::json!({
+            "type":"event_msg",
+            "payload":{
+                "type":"item_completed",
+                "turn_id":turn_id,
+                "item":{"type":"UserMessage","content":[{"type":"text","text":text}]}
+            }
+        })
+        .to_string()
     }
 
     #[test]
@@ -1402,6 +1595,107 @@ mod tests {
         assert!(!text.contains("environment_context"));
         assert!(!text.contains("Response annotations"));
         assert!(text.contains("user: add a login page"));
+    }
+
+    #[test]
+    fn structurally_recognizes_agents_preamble_without_a_path_suffix() {
+        let preamble =
+            "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>";
+        let raw = codex_user(&format!("{preamble}\n\nadd a login page"));
+        let parsed = parse_turns(&raw);
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].segments.join(" "), "add a login page");
+        assert!(is_host_context_only(preamble));
+        assert_eq!(
+            internal_contamination(preamble),
+            Some("host-injected context envelope")
+        );
+        assert!(parse_turns(&codex_user(preamble)).turns.is_empty());
+
+        // The historical `for <path>` heading remains compatible, while a
+        // prose mention without a complete INSTRUCTIONS block is retained.
+        let legacy = "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>\n\nadd a login page";
+        assert_eq!(
+            parse_turns(&codex_user(legacy)).turns[0].segments.join(" "),
+            "add a login page"
+        );
+        let lookalike = "# AGENTS.md instructions\n\nThis is prose, not a host block.";
+        assert_eq!(
+            parse_turns(&codex_user(lookalike)).turns[0]
+                .segments
+                .join(" "),
+            lookalike
+        );
+    }
+
+    #[test]
+    fn codex_event_prompts_are_authoritative_over_injected_user_rows() {
+        let turn_id = "turn-composer";
+        let raw = [
+            event_task_started(turn_id, "composer"),
+            codex_user("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>"),
+            event_user_message(turn_id, "本地有未提交的代码么？\n"),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"有。"}]}}).to_string(),
+        ]
+        .join("\n");
+
+        let parsed = parse_turns(&raw);
+        assert_eq!(parsed.turns.len(), 2);
+        assert_eq!(parsed.turns[0].seq, 2);
+        assert_eq!(parsed.turns[0].role, TurnRole::User);
+        assert_eq!(parsed.turns[0].segments, vec!["本地有未提交的代码么？"]);
+        let text = transcript_to_text(&raw);
+        assert!(text.contains("user: 本地有未提交的代码么？"));
+        assert!(!text.contains("AGENTS.md"));
+
+        let groups = request_groups(&raw);
+        assert_eq!(groups.groups.len(), 1);
+        assert_eq!(groups.groups[0].seqs, vec![2]);
+        assert_eq!(groups.groups[0].texts, vec!["本地有未提交的代码么？"]);
+    }
+
+    #[test]
+    fn review_subagent_event_turn_is_not_a_human_task() {
+        let turn_id = "turn-review";
+        let review = "## Code review guidelines:\n# Review Guidelines\n\nReview the change.";
+        let raw = [
+            event_task_started(turn_id, "code_review"),
+            codex_user("# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun cargo test.\n</INSTRUCTIONS>"),
+            codex_user(review),
+            event_user_message(turn_id, review),
+            serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{}"}}).to_string(),
+            serde_json::json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"Process exited with code 0\nok"}}).to_string(),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Review complete."}]}}).to_string(),
+        ]
+        .join("\n");
+
+        assert!(
+            parse_turns(&raw)
+                .turns
+                .iter()
+                .all(|turn| turn.role != TurnRole::User)
+        );
+        let groups = request_groups(&raw);
+        assert!(groups.groups.is_empty());
+        assert_eq!(groups.selected_group(), None);
+        assert!(!transcript_to_text(&raw).contains("Review Guidelines"));
+    }
+
+    #[test]
+    fn consecutive_event_prompts_open_distinct_request_groups() {
+        let raw = [
+            event_task_started("t1", "composer"),
+            event_user_message("t1", "first task"),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}).to_string(),
+            event_task_started("t2", "composer"),
+            event_user_message("t2", "second task"),
+        ]
+        .join("\n");
+        let groups = request_groups(&raw);
+        assert_eq!(groups.groups.len(), 2);
+        assert_eq!(groups.groups[0].texts, vec!["first task"]);
+        assert_eq!(groups.groups[1].texts, vec!["second task"]);
+        assert_eq!(groups.selected_group(), Some(1));
     }
 
     #[test]
