@@ -55,10 +55,11 @@ pub const DEFAULT_MIN_LLM_CONFIDENCE: f64 = 0.6;
 /// least one of these signals. Otherwise it is a one-line chat turn ("好",
 /// "继续") and an episode would be pure review-queue noise. Each threshold
 /// reads its own env var; `0` disables that arm (and `0` on all three
-/// disables the gate).
+/// disables the work-signal check, but not the separate short-request floor).
 pub const DEFAULT_MIN_TOOL_CALLS: u32 = 1;
 pub const DEFAULT_MIN_WORK_EVENTS: u32 = 2;
 pub const DEFAULT_MIN_TASK_CHARS: usize = 40;
+const DEFAULT_SHORT_TASK_CHARS: u32 = 16;
 
 fn env_threshold(name: &str, default: u32) -> u32 {
     std::env::var(name)
@@ -68,21 +69,47 @@ fn env_threshold(name: &str, default: u32) -> u32 {
 }
 
 fn has_substance(evidence: &OutcomeEvidence, task: &str) -> bool {
-    evidence.tool_calls
-        >= env_threshold(
-            "MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS",
-            DEFAULT_MIN_TOOL_CALLS,
-        )
-        || evidence.assistant_work_events
-            >= env_threshold(
+    let signals = [
+        (
+            evidence.tool_calls as usize,
+            env_threshold(
+                "MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS",
+                DEFAULT_MIN_TOOL_CALLS,
+            ) as usize,
+        ),
+        (
+            evidence.assistant_work_events as usize,
+            env_threshold(
                 "MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS",
                 DEFAULT_MIN_WORK_EVENTS,
-            )
-        || task.chars().count()
-            >= env_threshold(
+            ) as usize,
+        ),
+        (
+            task.chars().count(),
+            env_threshold(
                 "MEMVAULT_HOOK_OUTCOME_MIN_TASK_CHARS",
                 DEFAULT_MIN_TASK_CHARS as u32,
-            ) as usize
+            ) as usize,
+        ),
+    ];
+    // A routine command may fan out to several tools without yielding a
+    // reusable lesson. Keep short successes only when the turn had friction.
+    let too_short = task.chars().count()
+        < env_threshold(
+            "MEMVAULT_HOOK_OUTCOME_SHORT_TASK_CHARS",
+            DEFAULT_SHORT_TASK_CHARS,
+        ) as usize;
+    let clean = evidence.terminal == TerminalState::Resolved
+        && evidence.retry_hits == 0
+        && evidence.rejection_hits == 0
+        && evidence.correction_hits == 0;
+    if too_short && clean {
+        return false;
+    }
+    signals.iter().all(|&(_, minimum)| minimum == 0)
+        || signals
+            .iter()
+            .any(|&(actual, minimum)| minimum > 0 && actual >= minimum)
 }
 
 /// Longest task text kept from a transcript's opening turn — the rest is one
@@ -1648,11 +1675,12 @@ mod tests {
 
     #[tokio::test]
     async fn llm_success_without_substance_is_not_an_episode() {
-        // One-line chat turn: no tools, one assistant message, two-char task.
+        // Multiple successful tools do not make a routine command reusable.
         let ev = OutcomeEvidence {
-            task: Some("好".to_string()),
+            task: Some("提交 github".to_string()),
             terminal: TerminalState::Resolved,
-            assistant_work_events: 1,
+            tool_calls: 6,
+            assistant_work_events: 8,
             outcome_provenance: Some(OutcomeProvenance {
                 task_seq_group: vec![0],
                 ..Default::default()
@@ -1669,7 +1697,25 @@ mod tests {
         };
         assert!(
             infer_outcome(&ev, "ctx", Some(&stub)).await.is_none(),
-            "a confident success on a trivial turn must not create an episode"
+            "a short routine success must not create an episode even with multiple tools"
+        );
+        let substantial = OutcomeEvidence {
+            task: Some("Deploy the checkout service".into()),
+            ..ev.clone()
+        };
+        assert!(
+            infer_outcome(&substantial, "ctx", Some(&stub))
+                .await
+                .is_some()
+        );
+        let corrected = OutcomeEvidence {
+            correction_hits: 1,
+            ..ev
+        };
+        assert!(
+            infer_outcome(&corrected, "ctx", Some(&stub))
+                .await
+                .is_some()
         );
     }
 

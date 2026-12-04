@@ -105,7 +105,7 @@ memvault-cli dedup && memvault-cli decay
 
 ```bash
 memvault-cli --version
-# memvault 0.7.16
+# memvault 0.7.17
 
 # sanity check: list saved memories (verifies DB is healthy)
 memvault-cli list
@@ -418,6 +418,7 @@ Two groups are intentionally not in the table below: the host installation contr
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Minimum friction score for a Stop-hook `outcome --infer` to record a `Resolved` session; `0` disables the floor (mirrors `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION`) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | Minimum LLM-judge confidence to accept its `outcome --infer` verdict over the rule floor | `0.6` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` / `_MIN_WORK_EVENTS` / `_MIN_TASK_CHARS` | Substance gate for a confident LLM `success`: the request must show at least one of these signals — N tool calls (default 1), N assistant work events (default 2), or an N-character task (default 40) — or the episode is not recorded. Each arm can be disabled with `0`; explicit host API outcomes are unaffected | `1` / `2` / `40` |
+| `MEMVAULT_HOOK_OUTCOME_SHORT_TASK_CHARS` | Minimum Unicode characters for an automatically inferred success with no friction, even if tools ran. `0` disables this floor | `16` |
 | `MEMVAULT_HOOK_COMPLIANCE` | `1` makes `SessionEnd` enqueue a durable compliance job and return immediately; the REST server worker judges it later. Missing transcripts, no judge, errors, and timeouts close rows as `unknown`, never fabricated `followed` | `1` |
 | `MEMVAULT_COMPLIANCE_WORKER_TIMEOUT_SECS` | Per-job deadline for the REST server's compliance worker; on expiry the remaining rows become `unknown` | `300` |
 | `MEMVAULT_COMPLIANCE_WORKER_POLL_MS` | Idle poll interval for the compliance worker | `1000` |
@@ -506,19 +507,19 @@ MemVault ships native adapters for most agents — one shared store, per-host id
 
 | Package | Version | Install / Source |
 |---|---|---|
-| `memvault-core` (crates.io) | 0.7.16 | library dependency |
-| `memvault-cli` · `memvault-mcp` · `memvault-proxy` (crates.io) | 0.7.16 | `cargo install memvault-cli memvault-mcp memvault-proxy` |
-| `@dreamor/dsh-memvault` (npm) | 0.7.16 | npm registry (dsh Cordis plugin, below) |
+| `memvault-core` (crates.io) | 0.7.17 | library dependency |
+| `memvault-cli` · `memvault-mcp` · `memvault-proxy` (crates.io) | 0.7.17 | `cargo install memvault-cli memvault-mcp memvault-proxy` |
+| `@dreamor/dsh-memvault` (npm) | 0.7.17 | npm registry (dsh Cordis plugin, below) |
 
 **Shipped plugins & versions** — each bumps on its own schedule:
 
 | Plugin | Version | Distributed via |
 |---|---|---|
-| Claude Code / Codex plugin bundle ([`plugins/memvault/`](plugins/memvault/)) | 0.7.16 | `dreamor/memvault` marketplace |
-| Gemini CLI extension (`gemini-extension.json`) | 0.7.16 | `gemini extensions install` |
-| Qoder plugin (`.qoder-plugin/`) | 0.7.16 | in-repo manifest |
+| Claude Code / Codex plugin bundle ([`plugins/memvault/`](plugins/memvault/)) | 0.7.17 | `dreamor/memvault` marketplace |
+| Gemini CLI extension (`gemini-extension.json`) | 0.7.17 | `gemini extensions install` |
+| Qoder plugin (`.qoder-plugin/`) | 0.7.17 | in-repo manifest |
 | Obsidian plugin ([`obsidian-plugin/`](obsidian-plugin/)) | 0.3.8 | [`dreamor/memvault-obsidian`](https://github.com/dreamor/memvault-obsidian) (BRAT / community dir) |
-| dsh Cordis plugin ([`dsh-plugin/`](dsh-plugin/)) | 0.7.16 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
+| dsh Cordis plugin ([`dsh-plugin/`](dsh-plugin/)) | 0.7.17 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
 
 **Tier 1 — one-command native plugins** (memory injected by hooks; extraction opt-in where the host exposes lifecycle hooks):
 

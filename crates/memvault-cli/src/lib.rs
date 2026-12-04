@@ -2832,26 +2832,19 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 }
             };
 
-            // Compliance parity with the MCP `session_start` tool and the REST
-            // `/api/session` endpoint: this CLI command is what the Claude Code
-            // and Codex SessionStart hooks run, so unless the injected memories
-            // are recorded here the hook-based hosts never open an inject
-            // session and their compliance / effectiveness channels stay
-            // permanently empty (docs/DESIGN.md §9.1.1). Best-effort only — a
-            // compliance write failure must never cost the session its injected
-            // context — and skipped candidates are never recorded.
-            if let Ok(compliance) =
-                memvault_core::compliance::ComplianceStore::new(&db_path.to_string_lossy())
+            // Only hook injections with a host session can be automatically finalized.
+            // Manual previews still receive the same context, without creating pending rows.
+            if let Some(host_session_id) = hook
+                .as_ref()
+                .and_then(|h| h.session_id.as_deref())
+                .filter(|id| !id.trim().is_empty())
+                && let Ok(compliance) =
+                    memvault_core::compliance::ComplianceStore::new(&db_path.to_string_lossy())
             {
-                // Safety net: close rows left pending by sessions that never
-                // reported back (MCP/REST callers, hosts without SessionEnd)
-                // so the backlog cannot grow forever and the aggregate rate
-                // never drifts back to "everything is pending".
                 let _ = compliance
                     .sweep_stale_pending(chrono::Duration::hours(24))
                     .await;
                 let inject_session_id = format!("inj_{}", uuid::Uuid::new_v4().simple());
-                let host_session_id = hook.as_ref().and_then(|h| h.session_id.clone());
                 for result in &injection.results {
                     if let Err(err) = compliance
                         .record_injection_with_host_session_and_snapshot(
@@ -2859,7 +2852,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                             &result.memory.id,
                             &result.memory.priority,
                             &agent_id,
-                            host_session_id.as_deref(),
+                            Some(host_session_id),
                             Some(result.memory.injection_rule_text()),
                         )
                         .await
@@ -6195,7 +6188,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_session_start_records_compliance_injection() {
+    async fn test_manual_session_start_does_not_record_compliance() {
         let db = temp_db();
         run(cli(db.clone(), save_cmd("remember this")))
             .await
@@ -6220,25 +6213,14 @@ mod tests {
         .await
         .unwrap();
 
-        // This command backs the Claude Code / Codex SessionStart hooks, so it
-        // must open an inject session exactly like the MCP tool and the REST
-        // endpoint do — otherwise the hook-based hosts never populate the
-        // compliance / effectiveness channels.
         let compliance = memvault_core::compliance::ComplianceStore::new(&db).unwrap();
         let pending = compliance
             .pending_since("claude-desktop", since, 10)
             .await
             .unwrap();
-        let all = list_all(&db).await;
-        assert_eq!(all.len(), 1, "one memory exists in the store");
-        assert_eq!(
-            pending.len(),
-            1,
-            "session_start must record the injected memory as a pending injection"
-        );
-        assert_eq!(
-            pending[0].memory_id, all[0].id,
-            "the recorded injection points at the injected memory"
+        assert!(
+            pending.is_empty(),
+            "a manual preview has no host session to finalize"
         );
     }
 

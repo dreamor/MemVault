@@ -165,6 +165,7 @@ We use a PR-centric collaboration model:
 | `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` | No | Substance gate: a confident LLM `success` is recorded only when the request has at least this many tool calls (one of three OR-ed arms; `0` disables this arm) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS` | No | Substance gate: minimum assistant work events for a confident LLM `success` to be recorded (`0` disables this arm) | `2` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_TASK_CHARS` | No | Substance gate: minimum task-text length (characters) for a confident LLM `success` to be recorded (`0` disables this arm) | `40` |
+| `MEMVAULT_HOOK_OUTCOME_SHORT_TASK_CHARS` | No | Minimum request length for an automatically inferred success with no friction, even if tools ran; `0` disables this floor | `16` |
 | `MEMVAULT_HOOK_DEBUG` | No | `1` writes host-hook diagnostics to `${TMPDIR:-/tmp}/memvault-hook.log` | (off) |
 | `MEMVAULT_FORGET_AUTO_ENABLED` | No | Background auto-forget: permanently purge memories archived longer than the retention window (irreversible — unlike decay's reversible archiving) | `false` |
 | `MEMVAULT_FORGET_RETENTION_DAYS` | No | Archived-retention window (days) for the auto-forget sweep | `90` |

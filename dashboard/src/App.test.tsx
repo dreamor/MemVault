@@ -285,7 +285,7 @@ describe("App", () => {
   it("refreshes the Review badge when the window regains focus", async () => {
     render(<App />);
     await screen.findByText(/No memories stored yet/);
-    expect(screen.getByRole("button", { name: /Review \(0\)/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Review \(0\)/ })).toBeInTheDocument();
 
     // An agent writes a memory via CLI/MCP while this tab is in the background.
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
@@ -463,6 +463,63 @@ describe("App — stats tab", () => {
     expect(
       await screen.findByText(/Compliance tracking is not enabled on this database/),
     ).toBeInTheDocument();
+  });
+
+  it("does not render percentages for an empty effectiveness window", async () => {
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes("/api/effectiveness")) {
+        return Promise.resolve(jsonResponse({ ok: true, data: {
+          useful: 0, neutral: 0, harmful: 0, insufficient: 0, unjudged: 0,
+          usefulness_rate: 0, harmful_rate: 0, coverage: 1, // legacy server
+        } }));
+      }
+      return fallback(input);
+    });
+    render(<App />);
+    await screen.findByText(/No memories stored yet/);
+    await act(async () => { screen.getByRole("button", { name: /^Stats$/ }).click(); });
+    const recent = (await screen.findByRole("heading", { name: /Recent.*200/ })).closest("section")!;
+    expect(within(recent).getByText("Judged Coverage").closest(".stat-card")).toHaveTextContent("N/A");
+    expect(within(recent).queryByText("100%")).not.toBeInTheDocument();
+  });
+
+  it("keeps recent and all-time report coverage distinct", async () => {
+    const fallback = fetchMock.getMockImplementation()!;
+    const compliance = { total_sessions: 1, total_injected: 1, followed: 0, violated: 0, pending: 1, unknown: 0, coverage: 0, must_rate: null };
+    const effect = { useful: 0, neutral: 0, harmful: 0, insufficient: 0, unjudged: 1, usefulness_rate: 0, harmful_rate: 0, coverage: 0 };
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/compliance/summary")) {
+        return Promise.resolve(jsonResponse({ ok: true, data: {
+          total_sessions: 1, overall_rate: null, must_rate: null,
+        recent_sessions: [{
+          inject_session_id: "inj_pending", agent_id: "codex", total_injected: 1,
+          must_followed: 0, must_violated: 0, ref_followed: 0, ref_violated: 0, pending: 1, compliance_rate: null,
+        }],
+          recent: compliance,
+          all_time: { ...compliance, total_sessions: 2, total_injected: 2, followed: 1, coverage: 0.5, must_rate: 1 },
+        } }));
+      }
+      if (url.includes("/api/effectiveness")) {
+        return Promise.resolve(jsonResponse({ ok: true, data: {
+          ...effect, recent_limit: 200,
+          all_time: { ...effect, useful: 1, usefulness_rate: 1, coverage: 0.5 },
+        } }));
+      }
+      return fallback(input);
+    });
+
+    render(<App />);
+    await screen.findByText(/No memories stored yet/);
+    await act(async () => { screen.getByRole("button", { name: /^Stats$/ }).click(); });
+    const recent = (await screen.findByRole("heading", { name: /Recent.*200/ })).closest("section")!;
+    const effectivenessAllTime = screen.getAllByRole("heading", { name: "All time" })[1].closest("section")!;
+    expect(within(recent).getByText("Judged Coverage").closest(".stat-card")).toHaveTextContent("0%");
+    expect(within(effectivenessAllTime).getByText("50%")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Pending" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "MUST Rate" })).toBeInTheDocument();
+    expect(screen.getAllByText("Pending").length).toBeGreaterThanOrEqual(2);
   });
 
   it("calls the promote/decay/dedup endpoints from the pipeline actions", async () => {
@@ -1168,6 +1225,187 @@ describe("App — review tab", () => {
       expect(memoriesCallsAfter).toBeGreaterThan(memoriesCallsBefore);
       expect(statsCallsAfter).toBeGreaterThan(statsCallsBefore);
     });
+  });
+});
+
+describe("Batch review", () => {
+  type Candidate = ReturnType<typeof pendingMemory> & { proposal?: { target_id: string } };
+
+  function mockInbox(candidates: Candidate[], write: (id: string, action: string) => Promise<Response>) {
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const decision = url.match(/\/api\/inbox\/([^/]+)\/(approve|reject)$/);
+      if (decision) return write(decision[1], decision[2]);
+      if (url.includes("/api/inbox?")) {
+        return Promise.resolve(jsonResponse({ ok: true, data: { memories: candidates, total: candidates.length } }));
+      }
+      return fallback(input, init);
+    });
+  }
+
+  async function openInbox(count: number) {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: `Review (${count})` }));
+    return user;
+  }
+
+  const approved = () => jsonResponse({ ok: true, data: {} });
+
+  it("shows a load error instead of an empty queue and retries loading", async () => {
+    const fallback = fetchMock.getMockImplementation()!;
+    let recovered = false;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (!String(input).includes("/api/inbox?")) return fallback(input);
+      return Promise.resolve(recovered
+        ? jsonResponse({ ok: true, data: { memories: [pendingMemory("mem-a", "Alpha")], total: 1 } })
+        : jsonResponse({ ok: false, error: "Unauthorized" }, 401));
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /^Review$/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not load pending review.*Unauthorized/);
+    expect(screen.queryByText("All memories have been reviewed.")).not.toBeInTheDocument();
+    recovered = true;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Alpha")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review (1)" })).toBeInTheDocument();
+  });
+
+  it("allows rejecting a proposal with a missing target but not approving it", async () => {
+    const write = vi.fn();
+    const proposal = { target_id: "mem-gone", target_content: null };
+    mockInbox([{ ...pendingMemory("mem-a", "Orphaned edit"), proposal }], write);
+    const user = await openInbox(1);
+    expect(screen.getByText(/This proposal cannot be approved/)).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Select all loaded" }));
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Quick Edit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Approve selected" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject selected" })).toBeEnabled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("supports mixed selection, selecting and clearing all, and cancelling without writes", async () => {
+    const write = vi.fn();
+    mockInbox([pendingMemory("mem-a", "Alpha"), pendingMemory("mem-b", "Beta")], write);
+    const user = await openInbox(2);
+    const all = screen.getByRole("checkbox", { name: "Select all loaded" });
+    const alpha = screen.getByRole("checkbox", { name: /Select Alpha/ });
+    const beta = screen.getByRole("checkbox", { name: /Select Beta/ });
+    const approve = screen.getByRole("button", { name: "Approve selected" });
+    expect(approve).toBeDisabled();
+    await user.click(alpha);
+    expect(all).toBePartiallyChecked();
+    expect(beta).not.toBeChecked();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    await user.click(all);
+    expect(all).toBeChecked();
+    expect(beta).toBeChecked();
+    await user.click(all);
+    expect(alpha).not.toBeChecked();
+    expect(beta).not.toBeChecked();
+    await user.click(all);
+    await user.click(approve);
+    const dialog = screen.getByRole("dialog", { name: "Approve 2 selected?" });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(dialog).not.toBeInTheDocument();
+    expect(approve).toHaveFocus();
+    expect(all).toBeChecked();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("processes approvals in order and retries only the pending failure", async () => {
+    const candidates = [pendingMemory("mem-a", "Alpha"), pendingMemory("mem-b", "Beta")];
+    let settleAlpha!: (response: Response) => void;
+    const alpha = new Promise<Response>((resolve) => { settleAlpha = resolve; });
+    let retry = false;
+    const write = vi.fn(async (id: string) => {
+      if (id === "mem-a") {
+        const response = await alpha;
+        candidates.shift();
+        return response;
+      }
+      if (!retry) return jsonResponse({ ok: false, error: "Temporary store failure" }, 503);
+      candidates.shift();
+      return approved();
+    });
+    mockInbox(candidates, write);
+    const user = await openInbox(2);
+    await user.click(screen.getByRole("checkbox", { name: "Select all loaded" }));
+    const approve = screen.getByRole("button", { name: "Approve selected" });
+    await user.click(approve);
+    const dialog = screen.getByRole("dialog", { name: "Approve 2 selected?" });
+    const confirm = within(dialog).getByRole("button", { name: "Approve selected" });
+    const refreshCalls = (path: string) => fetchMock.mock.calls.filter(([url]) => String(url).includes(path)).length;
+    const refreshPaths = ["/api/inbox?", "/api/memories?", "/api/stats"];
+    const before = refreshPaths.map(refreshCalls);
+    await user.click(confirm);
+    expect(write.mock.calls).toEqual([["mem-a", "approve"]]);
+    expect(within(dialog).getByRole("status")).toHaveTextContent("0 of 2 processed");
+    expect(confirm).toBeDisabled();
+    expect(approve).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(dialog).toBeInTheDocument();
+    await act(async () => settleAlpha(approved()));
+    expect(await screen.findByText("1 succeeded, 1 failed")).toBeInTheDocument();
+    expect(refreshPaths.map(refreshCalls)).toEqual(before.map((count) => count + 1));
+    expect(screen.queryByText("Alpha")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Select Beta/ })).toBeChecked();
+    await user.click(screen.getByText("Failure details"));
+    expect(screen.getByText(/Temporary store failure/)).toBeVisible();
+
+    retry = true;
+    await user.click(approve);
+    await user.click(within(screen.getByRole("dialog", { name: "Approve 1 selected?" })).getByRole("button", { name: "Approve selected" }));
+    expect(await screen.findByText("1 succeeded, 0 failed")).toBeInTheDocument();
+    expect(screen.getByText("All memories have been reviewed.")).toBeInTheDocument();
+    expect(write.mock.calls).toEqual([["mem-a", "approve"], ["mem-b", "approve"], ["mem-b", "approve"]]);
+    expect(callFor("/api/inbox/mem-b/approve").method).toBe("POST");
+  });
+
+  it("blocks competing approvals but can reject the chosen candidates through the inbox API", async () => {
+    const candidates = [
+      { ...pendingMemory("mem-a", "First edit"), proposal: { target_id: "mem-target" } },
+      { ...pendingMemory("mem-b", "Second edit"), proposal: { target_id: "mem-target" } },
+      pendingMemory("mem-c", "Independent"),
+    ];
+    const write = vi.fn(async () => {
+      candidates.shift();
+      return approved();
+    });
+    mockInbox(candidates, write);
+    const user = await openInbox(3);
+    await user.click(screen.getByRole("checkbox", { name: /Select First edit/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Select Second edit/ }));
+    expect(screen.getByRole("button", { name: "Approve selected" })).toBeDisabled();
+    expect(screen.getByText(/Selection contains competing edits/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Reject selected" }));
+    const dialog = screen.getByRole("dialog", { name: "Reject 2 selected?" });
+    expect(dialog).toHaveAccessibleDescription(/target unchanged/);
+    await user.click(within(dialog).getByRole("button", { name: "Reject selected" }));
+    expect(await screen.findByText("2 succeeded, 0 failed")).toBeInTheDocument();
+    expect(write.mock.calls).toEqual([["mem-a", "reject"], ["mem-b", "reject"]]);
+    expect(callFor("/api/inbox/mem-b/reject").method).toBe("POST");
+    expect(screen.getByRole("checkbox", { name: /Select Independent/ })).not.toBeChecked();
+  });
+
+  it("requires re-confirmation if a selected candidate disappears during confirmation", async () => {
+    const candidates = [pendingMemory("mem-a", "Alpha"), pendingMemory("mem-b", "Beta")];
+    const write = vi.fn();
+    mockInbox(candidates, write);
+    const user = await openInbox(2);
+    await user.click(screen.getByRole("checkbox", { name: "Select all loaded" }));
+    await user.click(screen.getByRole("button", { name: "Approve selected" }));
+    const dialog = screen.getByRole("dialog", { name: "Approve 2 selected?" });
+    candidates.shift();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/pending list changed/);
+    expect(within(dialog).getByRole("button", { name: "Approve selected" })).toBeDisabled();
+    expect(write).not.toHaveBeenCalled();
   });
 });
 

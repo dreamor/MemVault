@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.17] - 2026-12-04
+
+### Added
+
+- Batch approve or reject loaded Dashboard review candidates, with confirmation,
+  progress, and per-item errors. Pending failures remain selected for retry.
+
+### Fixed
+
+- Close stale linked compliance records with unavailable transcripts as unknown
+  after a grace period. Keep active or already queued sessions untouched.
+- Distinguish Inbox load failures from an empty queue and prevent approval of
+  edit proposals whose targets are missing.
+- Use the same host-envelope policy for mirrored and composer transcripts,
+  including stacked prefixes, literal examples, and protocol-only tails. Do not
+  submit fully filtered transcripts to the compliance judge as raw JSONL.
+- In Dashboard stats, distinguish unavailable rates from zero rates, show
+  injection counts and pending sessions, and label MUST-only rates explicitly.
+- Normalize Codex composer event prompts before selecting tasks. Annotation-only
+  messages no longer create request groups or outcome episodes.
+- Skip automatically inferred successes for very short requests with no
+  friction, even when they invoke tools. Check skill drafts for matching
+  normalized seed steps and do not report matching title templates as duplicates.
+- Skip compliance logging for manual CLI injection previews. Recover missing
+  finalize jobs for idle Codex and Claude Code transcripts without displacing
+  an existing job. Show recent and all-time compliance and effectiveness coverage.
+
 ### Documentation
 
 - Synced the environment-variable reference and runbook with the code:
@@ -4036,7 +4063,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `memvault-mcp` MCP server (stdio, 8 tools + 2 resources), `memvault-cli` (11 subcommands), web dashboard, VS Code extension and Obsidian plugin.
   - Hybrid retrieval (keyword + vector via RRF), per-agent registry with namespace/tag filtering, MUST/REF injection formats, dedup/decay/archive pipeline, and multi-agent shared storage (SQLite + LanceDB).
 
-[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.16...HEAD
+[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.17...HEAD
+[0.7.17]: https://github.com/dreamor/memvault/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/dreamor/memvault/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/dreamor/memvault/compare/v0.7.14...v0.7.15
 [0.7.14]: https://github.com/dreamor/memvault/compare/v0.7.12...v0.7.14
