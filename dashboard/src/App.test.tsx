@@ -285,7 +285,7 @@ describe("App", () => {
   it("refreshes the Review badge when the window regains focus", async () => {
     render(<App />);
     await screen.findByText(/No memories stored yet/);
-    expect(screen.getByRole("button", { name: /Review \(0\)/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Review \(0\)/ })).toBeInTheDocument();
 
     // An agent writes a memory via CLI/MCP while this tab is in the background.
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
