@@ -128,6 +128,17 @@ export interface ComplianceReport {
   compliance_rate: number | null;
 }
 
+export interface ComplianceCoverage {
+  total_sessions: number;
+  total_injected: number;
+  followed: number;
+  violated: number;
+  pending: number;
+  unknown: number;
+  coverage: number | null;
+  must_rate: number | null;
+}
+
 export interface ComplianceSummary {
   total_sessions: number;
   /** null when no session has a real MUST verdict yet. */
@@ -135,6 +146,8 @@ export interface ComplianceSummary {
   /** null when no MUST verdict exists yet. */
   must_rate: number | null;
   recent_sessions: ComplianceReport[];
+  recent?: ComplianceCoverage;
+  all_time?: ComplianceCoverage;
 }
 
 interface Envelope<T> {
@@ -553,14 +566,19 @@ export interface EffectivenessSummary {
   coverage: number;
 }
 
+export interface EffectivenessReport extends EffectivenessSummary {
+  recent_limit?: number;
+  all_time?: EffectivenessSummary;
+}
+
 export async function getEffectivenessReport(p: {
   agentId?: string;
   limit?: number;
-}): Promise<EffectivenessSummary> {
+}): Promise<EffectivenessReport> {
   const qs = new URLSearchParams();
   if (p.agentId) qs.set("agent_id", p.agentId);
   qs.set("limit", String(p.limit ?? 200));
-  return await request<EffectivenessSummary>("GET", `/api/effectiveness?${qs.toString()}`);
+  return await request<EffectivenessReport>("GET", `/api/effectiveness?${qs.toString()}`);
 }
 
 // ── Session preview (what an agent would receive on connect) ───────────

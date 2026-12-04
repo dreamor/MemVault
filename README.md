@@ -418,6 +418,7 @@ Two groups are intentionally not in the table below: the host installation contr
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Minimum friction score for a Stop-hook `outcome --infer` to record a `Resolved` session; `0` disables the floor (mirrors `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION`) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | Minimum LLM-judge confidence to accept its `outcome --infer` verdict over the rule floor | `0.6` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` / `_MIN_WORK_EVENTS` / `_MIN_TASK_CHARS` | Substance gate for a confident LLM `success`: the request must show at least one of these signals — N tool calls (default 1), N assistant work events (default 2), or an N-character task (default 40) — or the episode is not recorded. Each arm can be disabled with `0`; explicit host API outcomes are unaffected | `1` / `2` / `40` |
+| `MEMVAULT_HOOK_OUTCOME_SHORT_TASK_CHARS` | Minimum Unicode characters for an automatically inferred success with no friction, even if tools ran. `0` disables this floor | `16` |
 | `MEMVAULT_HOOK_COMPLIANCE` | `1` makes `SessionEnd` enqueue a durable compliance job and return immediately; the REST server worker judges it later. Missing transcripts, no judge, errors, and timeouts close rows as `unknown`, never fabricated `followed` | `1` |
 | `MEMVAULT_COMPLIANCE_WORKER_TIMEOUT_SECS` | Per-job deadline for the REST server's compliance worker; on expiry the remaining rows become `unknown` | `300` |
 | `MEMVAULT_COMPLIANCE_WORKER_POLL_MS` | Idle poll interval for the compliance worker | `1000` |

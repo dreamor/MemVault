@@ -364,7 +364,29 @@ button.edit,
 /* Review */
 .review-panel h2 { margin-bottom: 16px; font-size: var(--fs-title); }
 .review-card { display: flex; align-items: stretch; gap: 12px; margin-bottom: 10px; }
-.review-card .memory-card { flex: 1; }
+.review-card .memory-card { flex: 1; min-width: 0; }
+.review-batch-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  margin-bottom: 12px; padding: 8px 0 12px; border-bottom: 1px solid var(--border);
+  color: var(--text-dim); font-size: var(--fs-sm);
+}
+.review-select-all, .review-select-item { display: inline-flex; align-items: center; gap: 8px; }
+.review-select-item { justify-content: center; flex: 0 0 28px; }
+.review-select-all input, .review-select-item input {
+  inline-size: 16px; block-size: 16px; margin: 0; accent-color: var(--accent);
+}
+.review-batch-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-batch-toolbar .review-batch-buttons { margin-inline-start: auto; }
+.review-batch-notice { flex-basis: 100%; margin: 0; }
+.review-batch-result { margin: 0 0 12px; color: var(--text-dim); font-size: var(--fs-sm); }
+.review-batch-result p { margin: 0 0 4px; }
+.review-batch-result summary { cursor: pointer; }
+.review-batch-result ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+.review-card-actions button:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+@media (max-width: 560px) {
+  .review-batch-toolbar .review-batch-buttons { flex-basis: 100%; margin-inline-start: 0; }
+  .review-card .review-actions { flex: 1 0 100%; flex-flow: row wrap; justify-content: flex-end; }
+}
 .review-actions { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
 .review-actions button { padding: 9px 18px; border: none; border-radius: var(--radius-sm); font-size: var(--fs-md); font-weight: 500; }
 button.approve { background: rgba(52, 211, 153, 0.16); border: 1px solid rgba(52, 211, 153, 0.4); color: #6ee7b7; }
@@ -375,6 +397,16 @@ button.reject:hover { background: rgba(251, 113, 133, 0.24); box-shadow: 0 0 14p
   display: inline-flex; align-items: center; gap: 6px;
   padding: 8px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--surface-2); color: var(--text); font-size: var(--fs-md); font-weight: 500;
+}
+.review-batch-buttons button.approve {
+  background: color-mix(in srgb, var(--approve) 14%, var(--surface));
+  border-color: var(--approve);
+  color: var(--text);
+}
+.review-batch-buttons button.reject {
+  background: color-mix(in srgb, var(--reject) 14%, var(--surface));
+  border-color: var(--reject);
+  color: var(--text);
 }
 
 /* Pending edit proposal (§9.3.1). Spans the full width above the memory card:
@@ -658,6 +690,7 @@ button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 .compliance-section { margin-top: 24px; }
 .compliance-section h3 { margin-bottom: 8px; font-size: var(--fs-section); }
 .compliance-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 16px; }
+.compliance-table-scroll { overflow-x: auto; }
 .compliance-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .compliance-table th, .compliance-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
 .compliance-table th { color: var(--text-dim); font-weight: 500; text-transform: uppercase; font-size: var(--fs-micro); letter-spacing: 0.5px; }

@@ -9,7 +9,7 @@
 use std::future::Future;
 use std::io::SeekFrom;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use memvault_core::compliance::{
     ComplianceFinalizeJob, ComplianceStatus, ComplianceStore, JobLease, LeaseWrite,
@@ -39,6 +39,10 @@ const LEASE_HEARTBEAT_SECS: u64 = 30;
 /// before a crashed job crossed the 600s threshold must recover it later
 /// without another manual restart.
 const REAP_INTERVAL_SECS: u64 = 60;
+const IDLE_SCAN_INTERVAL: Duration = Duration::from_secs(300);
+const IDLE_FINALIZE_AFTER: Duration = Duration::from_secs(6 * 3600);
+const MISSING_TRANSCRIPT_GRACE: Duration = Duration::from_secs(24 * 3600);
+const IDLE_SCAN_PAGE: usize = 32;
 const MAX_TRANSCRIPT_TAIL_BYTES: u64 = 512 * 1024;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -527,6 +531,78 @@ async fn process_next_compliance_job_with_roots(
     }
 }
 
+async fn recover_idle_finalize_jobs(
+    compliance: &ComplianceStore,
+    roots: TranscriptRoots,
+    after_host: &mut String,
+    idle_for: Duration,
+) -> memvault_core::error::Result<()> {
+    let cutoff = SystemTime::now() - idle_for;
+    let before = chrono::DateTime::<chrono::Utc>::from(cutoff);
+    let missing_cutoff = cutoff.min(SystemTime::now() - MISSING_TRANSCRIPT_GRACE);
+    let candidates = compliance
+        .idle_finalize_candidates(before, after_host, IDLE_SCAN_PAGE)
+        .await?;
+    *after_host = if candidates.len() == IDLE_SCAN_PAGE {
+        candidates
+            .last()
+            .map(|(host, _)| host.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    // Transcript discovery walks host directories. Keep it off the async runtime.
+    let snapshots = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter_map(|(host, agent)| {
+                let Some(path) =
+                    session_transcript::resolve_with_roots(&agent, None, Some(&host), &roots)
+                else {
+                    return Some((host, agent, None));
+                };
+                let modified = path.metadata().ok()?.modified().ok()?;
+                if modified >= cutoff {
+                    return None;
+                }
+                let tail =
+                    session_transcript::read_tail(&path, session_transcript::DEFAULT_TAIL_BYTES);
+                if path.metadata().ok()?.modified().ok()? != modified {
+                    return None;
+                }
+                match tail {
+                    Some(tail) => Some((host, agent, Some((path, tail)))),
+                    None if modified < missing_cutoff => Some((host, agent, None)),
+                    None => None,
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| memvault_core::error::MemVaultError::Storage(error.to_string()))?;
+    for (host, agent, snapshot) in snapshots {
+        if let Some((path, tail)) = snapshot {
+            if compliance
+                .enqueue_idle_finalize_job(&host, &agent, before, &path.to_string_lossy(), &tail)
+                .await?
+            {
+                debug!(agent, "queued compliance finalize for idle host transcript");
+            }
+        } else {
+            let count = compliance
+                .close_idle_without_transcript(&host, &agent, missing_cutoff.into())
+                .await?;
+            if count > 0 {
+                debug!(
+                    agent,
+                    count, "closed idle compliance rows without a transcript"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Spawn the single background consumer owned by the REST server process.
 /// stdio MCP processes are short-lived, so they deliberately do not start a
 /// second consumer that would compete for the same durable queue.
@@ -537,10 +613,15 @@ pub fn spawn_compliance_worker(
 ) -> tokio::task::JoinHandle<()> {
     let timeout = job_timeout_from_env();
     let poll_interval = poll_interval_from_env();
+    let idle_recovery_enabled = std::env::var("MEMVAULT_HOOK_COMPLIANCE")
+        .ok()
+        .is_none_or(|value| value.is_empty() || value == "1");
     tokio::spawn(async move {
         let stale_after = chrono::Duration::seconds(STALE_RUNNING_AFTER_SECS);
         let reap_interval = Duration::from_secs(REAP_INTERVAL_SECS);
         let mut last_reap = Instant::now();
+        let mut next_idle_scan = Instant::now();
+        let mut idle_cursor = String::new();
         // Only re-log when the broken value changes; otherwise a misconfigured
         // judge would warn once per poll interval for as long as the server runs.
         let mut last_config_problem: Option<String> = None;
@@ -551,6 +632,19 @@ pub fn spawn_compliance_worker(
         }
 
         loop {
+            if idle_recovery_enabled && Instant::now() >= next_idle_scan {
+                next_idle_scan = Instant::now() + IDLE_SCAN_INTERVAL;
+                if let Err(error) = recover_idle_finalize_jobs(
+                    compliance.as_ref(),
+                    TranscriptRoots::from_env(),
+                    &mut idle_cursor,
+                    IDLE_FINALIZE_AFTER,
+                )
+                .await
+                {
+                    warn!(%error, "idle compliance recovery scan failed");
+                }
+            }
             match maybe_reap_stale_jobs(
                 compliance.as_ref(),
                 stale_after,
@@ -635,6 +729,95 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
             Ok(Some(r#"{"status":"followed"}"#.to_string()))
         }
+    }
+
+    #[tokio::test]
+    async fn idle_recovery_requires_an_old_readable_rollout() {
+        let fixture = fixture(None).await;
+        let home = std::env::temp_dir().join(format!("memvault-idle-{}", uuid::Uuid::new_v4()));
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let old = SystemTime::now() - IDLE_FINALIZE_AFTER - Duration::from_secs(60);
+        for host in ["host-stale", "host-active", "host-missing", "host-expired"] {
+            fixture
+                .compliance
+                .record_injection_with_host_session(
+                    host,
+                    "rule",
+                    &Priority::Must,
+                    "codex",
+                    Some(host),
+                )
+                .await
+                .unwrap();
+            if matches!(host, "host-stale" | "host-active") {
+                let path = sessions.join(format!("rollout-2026-01-01-{host}.jsonl"));
+                std::fs::write(&path, "{\"type\":\"response_item\"}\n").unwrap();
+                if host == "host-stale" {
+                    std::fs::File::open(path)
+                        .unwrap()
+                        .set_modified(old)
+                        .unwrap();
+                }
+            }
+        }
+        {
+            let conn = rusqlite::Connection::open(&fixture.path).unwrap();
+            conn.execute("UPDATE compliance_events SET created_at = ?1 WHERE host_session_id != 'host-worker'", [chrono::DateTime::<chrono::Utc>::from(old).to_rfc3339()]).unwrap();
+            let expired = SystemTime::now() - MISSING_TRANSCRIPT_GRACE - Duration::from_secs(60);
+            conn.execute("UPDATE compliance_events SET created_at = ?1 WHERE host_session_id = 'host-expired'", [chrono::DateTime::<chrono::Utc>::from(expired).to_rfc3339()]).unwrap();
+        }
+        let roots = TranscriptRoots {
+            codex_home: Some(home.clone()),
+            ..Default::default()
+        };
+        recover_idle_finalize_jobs(
+            &fixture.compliance,
+            roots,
+            &mut String::new(),
+            IDLE_FINALIZE_AFTER,
+        )
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        let conn = rusqlite::Connection::open(&fixture.path).unwrap();
+        for (host, expected) in [
+            ("host-expired", "unknown"),
+            ("host-missing", "pending"),
+            ("host-active", "pending"),
+        ] {
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM compliance_events WHERE host_session_id = ?1",
+                    [host],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, expected, "{host}");
+        }
+        let first = fixture
+            .compliance
+            .claim_next_finalize_job()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.host_session_id, "host-worker");
+        let recovered = fixture
+            .compliance
+            .claim_next_finalize_job()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.host_session_id, "host-stale");
+        assert!(recovered.transcript_tail.is_some());
+        assert!(
+            fixture
+                .compliance
+                .claim_next_finalize_job()
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     struct Fixture {
