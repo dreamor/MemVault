@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Remove the deprecated Homebrew post-install hook. Start the service explicitly
+  after installation and restart it after upgrades to load the new binary.
+
 ## [0.7.17] - 2026-12-04
 
 ### Added

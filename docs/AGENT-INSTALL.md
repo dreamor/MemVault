@@ -40,6 +40,7 @@ Do **not** treat a checksum failure as transient — it aborts for a reason. Fal
 backs, in order of preference, if the one-liner cannot run here:
 
 - **Homebrew (Apple Silicon):** `brew install dreamor/tap/memvault`
+  followed by `brew services start memvault` to start the local REST backend.
 - **crates.io (needs a Rust 1.85+ toolchain):** `cargo install memvault-cli memvault-mcp`
 - **Docker:** `docker pull ghcr.io/dreamor/memvault:latest`
 - Prebuilt Linux binaries need **glibc ≥ 2.39** (Ubuntu 24.04+ / Fedora 40+ /

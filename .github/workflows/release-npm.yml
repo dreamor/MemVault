@@ -305,6 +305,7 @@ jobs:
           # sha256 from the bytes it serves — i.e. the checksum Homebrew will
           # actually verify, not a locally packed copy.
           bash scripts/update-homebrew-formula.sh "$VERSION" > /tmp/tap/Formula/memvault.rb
+          ruby -c /tmp/tap/Formula/memvault.rb
 
           # Belt and braces on the checkout above: whatever produced it, a
           # formula that no longer pulls the npm tarball is a regression, so do

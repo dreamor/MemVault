@@ -112,7 +112,7 @@ class Memvault < Formula
   # older build first. That takeover is what keeps an upgrade from exiting 0
   # while the previous detached process keeps serving unsupervised. Only a
   # successful adoption exits 0; a failed takeover is an error, so launchd
-  # retries instead of leaving `brew services` stopped.
+  # retries instead of leaving the managed service stopped.
   service do
     # The Web Dashboard is embedded in the binary — no --serve-web needed.
     run [opt_bin/"memvault-mcp", "--transport", "http", "--port", "3777", "--auto-port"]
@@ -121,24 +121,17 @@ class Memvault < Formula
     error_log_path var/"log/memvault-error.log"
   end
 
-  # Reload the service automatically so an upgrade re-registers the
-  # LaunchAgent/systemd unit after replacing the binary. On a fresh install
-  # \`restart\` falls back to starting the not-yet-loaded service.
-  def post_install
-    system "brew", "services", "restart", name
-  end
-
   def caveats
     <<~EOS
-      MemVault has been installed and its local REST server is running automatically.
+      After a fresh install, start the local REST server with:
+        brew services start memvault
+
+      After an upgrade, restart a running Homebrew service to load the new binary:
+        brew services restart memvault
 
       Dashboard: http://127.0.0.1:3777
 
-      Manage it with:
-        brew services stop memvault
-        brew services restart memvault
-
-      Or use the CLI:
+      Check the running server or open the Dashboard:
         memvault-cli server status
         memvault-cli dashboard
     EOS

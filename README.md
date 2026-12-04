@@ -69,12 +69,12 @@ export PATH="$HOME/.memvault/bin:$PATH"
 
 # Homebrew (Apple Silicon):
 #   brew install dreamor/tap/memvault
+#   brew services start memvault
 
 # Or from crates.io:
 #   cargo install memvault-cli memvault-mcp
 
-# The installers auto-start the local REST backend (host of the Web
-# Dashboard). Open it, or start it on demand:
+# Open the Web Dashboard, starting the local REST backend if needed:
 memvault-cli dashboard
 
 # Save a MUST-level preference (injected as instruction, agent must follow)
