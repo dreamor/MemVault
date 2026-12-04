@@ -31,11 +31,12 @@ the latest GitHub Release — see [`RELEASING.md`](RELEASING.md) "Verification".
 Notes that prevent regressions:
 
 - The Web Dashboard is embedded in every `memvault-mcp` binary (rust-embed
-  from `crates/memvault-mcp/assets/web`) and is auto-started by the CLI /
-  installers / Homebrew (`memvault-cli server start`, idempotent; see
-  `docs/INSTALL.md §2.6`). The Obsidian plugin, npm `@dreamor/dsh-memvault`
-  and the MCP registry listing remain REST/MCP clients of an external backend
-  and never bundle the UI themselves.
+  from `crates/memvault-mcp/assets/web`). The CLI and official installer
+  scripts can start the backend (`memvault-cli server start`, idempotent).
+  On Homebrew, use `brew services start memvault` after installation and
+  `brew services restart memvault` after upgrades. The Obsidian plugin, npm
+  `@dreamor/dsh-memvault` and the MCP registry listing remain REST/MCP clients
+  of an external backend and never bundle the UI themselves.
 - `brew install memvault` downloads `@dreamor/memvault-bin` from
   `registry.npmmirror.com`, **not** the GitHub Release archive: the GitHub CDN is
   shaped to single-digit KB/s on some corporate networks, so the 48 MB release

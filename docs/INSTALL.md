@@ -130,6 +130,7 @@ docker build -t memvault:local .
 
 ```bash
 brew install dreamor/tap/memvault
+brew services start memvault
 ```
 
 > Served from the `dreamor/homebrew-tap` tap; `scripts/update-homebrew-formula.sh`
@@ -360,9 +361,10 @@ the URL manually; detection probes `3777` first, then `8080`, and only accepts
 a response whose `/api/health` identifies `memvault-mcp`.
 
 **Auto-start (recommended)**: the installers (`scripts/install.sh`,
-`scripts/install.ps1`) and `brew install dreamor/tap/memvault` start this
-backend automatically — it also hosts the embedded Web Dashboard
-(`http://127.0.0.1:3777`). Manage it from the CLI:
+`scripts/install.ps1`) start this backend automatically. For Homebrew, run
+`brew services start memvault` after installation to start the backend and
+register it at login. The backend also hosts the embedded Web Dashboard
+(`http://127.0.0.1:3777`). You can also manage it from the CLI:
 
 ```bash
 memvault-cli dashboard                  # ensure running, then open the UI
@@ -377,14 +379,13 @@ Semantics worth knowing:
   spawns `memvault-mcp --transport http --port 3777 --auto-port` detached when
   nothing answers. The daemon writes `mcp.pid` / `mcp.port` (and logs) under
   the MemVault home (`~/.memvault` by default).
-- **Upgrades restart the backend.** The health probe carries the server's
-  build version, so a *strictly older* server than the calling CLI is stopped
-  and replaced (one line on stderr) instead of being reused — otherwise the
-  detached process from before `brew upgrade` / `install.sh` kept answering
-  forever, and the new build only appeared after an explicit
-  `memvault-cli server stop`. A same-or-newer server is adopted as-is, and an
-  unparsable version is never a reason to kill a healthy process. The
-  `--auto-port` path used by the Homebrew/systemd service applies the same
+- **Restart the Homebrew service after upgrading.** `brew upgrade` replaces
+  files on disk, but a running service can keep serving with the old binary
+  until you run `brew services restart memvault`. When `server start` finds
+  a *strictly older* server than the calling CLI, it replaces it instead of
+  reusing it. A same-or-newer server is adopted as-is, and an unparsable
+  version is never a reason to kill a healthy process. The `--auto-port`
+  path used by the Homebrew service applies the same
   rule: an older instance is stopped through its verified pid file and the
   service retries the bind, so a launchd upgrade cannot leave an old detached
   server serving while the managed job has already exited.
@@ -574,6 +575,8 @@ cargo install memvault-mcp --locked --force
 docker pull ghcr.io/dreamor/memvault:latest
 # Homebrew
 brew upgrade dreamor/tap/memvault
+# If you run MemVault as a Homebrew service, load the new binary:
+brew services restart memvault
 ```
 
 Run `memvault-cli backup` before upgrading; afterwards `memvault-cli list`
