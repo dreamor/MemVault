@@ -75,7 +75,9 @@ pub(crate) fn codex_event_human_prompts(raw: &str) -> Option<Vec<CodexEventPromp
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
             continue;
         };
-        if value.get("type").and_then(serde_json::Value::as_str) != Some("event_msg") {
+        if value["isSidechain"].as_bool() == Some(true)
+            || value.get("type").and_then(serde_json::Value::as_str) != Some("event_msg")
+        {
             continue;
         }
         let payload = &value["payload"];
@@ -96,7 +98,7 @@ pub(crate) fn codex_event_human_prompts(raw: &str) -> Option<Vec<CodexEventPromp
                 if item.get("type").and_then(serde_json::Value::as_str) != Some("UserMessage") {
                     continue;
                 }
-                let text = content_texts(&item["content"]).join("\n");
+                let text = prose_blocks(&item["content"]).join("\n");
                 if text.is_empty() {
                     continue;
                 }
@@ -123,7 +125,10 @@ pub(crate) fn codex_event_human_prompts(raw: &str) -> Option<Vec<CodexEventPromp
                 // classification.
                 trigger.is_none_or(|trigger| trigger == "composer")
             })
-            .map(|(seq, _, text)| CodexEventPrompt { seq, text })
+            .filter_map(|(seq, _, text)| {
+                let text = normalize_user_text(&text);
+                (!text.is_empty()).then_some(CodexEventPrompt { seq, text })
+            })
             .collect()
     })
 }
@@ -156,16 +161,22 @@ pub fn parse_turns(raw: &str) -> TurnParse {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
             continue;
         };
+        // A recognized protocol tail can legitimately contain no prose. Never
+        // pass its raw JSON through as plain text just because all rows were skipped.
+        let codex_record = matches!(
+            value["type"].as_str(),
+            Some("response_item" | "event_msg" | "session_meta" | "turn_context" | "compacted")
+        ) && value["payload"].is_object();
+        let claude_record = matches!(value["type"].as_str(), Some("user" | "assistant"))
+            && value.get("message").is_some();
+        out.recognized |= codex_record || claude_record;
         if event_prompts.peek().is_some_and(|prompt| prompt.seq == idx) {
             let prompt = event_prompts.next().expect("peeked event prompt");
-            let text = prompt.text.trim();
-            if !text.is_empty() {
-                out.turns.push(TraceTurn {
-                    seq: idx,
-                    role: TurnRole::User,
-                    segments: vec![text.to_string()],
-                });
-            }
+            out.turns.push(TraceTurn {
+                seq: idx,
+                role: TurnRole::User,
+                segments: vec![prompt.text],
+            });
             continue;
         }
         // Two host shapes are recognized: Claude Code's top-level
@@ -197,28 +208,23 @@ pub fn parse_turns(raw: &str) -> TurnParse {
         if event_mode && !claude && role == TurnRole::User {
             continue;
         }
-        let content = if claude {
-            &value["message"]["content"]
-        } else {
-            &value["payload"]["content"]
-        };
-        let mut segments: Vec<String> = content_texts(content);
-        if segments.is_empty() {
-            continue; // a turn entry with no prose contributes nothing
-        }
-        // Host-injected context arrives as `role: "user"` rows. Codex prepends
-        // the AGENTS.md instructions block and `<environment_context>` ahead of
-        // the human's first message, and wraps attachment / response-annotation
-        // turns so the human's real text sits after a `## My request:` marker.
-        // A pure-context row is dropped; a wrapper keeps just that request — so
-        // the episode `task` and extraction see the human's words rather than
-        // the host's scaffolding, without losing the request itself.
-        if role == TurnRole::User {
+        let segments = if role == TurnRole::User {
             let Some(text) = normalize_user_row(&value) else {
                 continue;
             };
-            segments = vec![text];
-        }
+            vec![text]
+        } else {
+            let content = if claude {
+                &value["message"]["content"]
+            } else {
+                &value["payload"]["content"]
+            };
+            let segments = content_texts(content);
+            if segments.is_empty() {
+                continue;
+            }
+            segments
+        };
         out.turns.push(TraceTurn {
             seq: idx,
             role,
@@ -314,21 +320,7 @@ pub fn normalize_user_row(value: &serde_json::Value) -> Option<String> {
     };
     // Do not trim each block before classifying its line boundaries: that
     // would turn an indented literal example into an unquoted host envelope.
-    let texts = match content {
-        serde_json::Value::String(text) => vec![text.as_str()],
-        serde_json::Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| {
-                matches!(
-                    block["type"].as_str(),
-                    Some("text") | Some("input_text") | Some("output_text")
-                )
-            })
-            .filter_map(|block| block["text"].as_str())
-            .collect(),
-        _ => Vec::new(),
-    };
-    let normalized = normalize_user_text(&texts.join("\n"));
+    let normalized = normalize_user_text(&prose_blocks(content).join("\n"));
     (!normalized.trim().is_empty()).then_some(normalized)
 }
 
@@ -443,7 +435,7 @@ pub(crate) fn request_groups(raw: &str) -> RequestGroups {
             let group = out.groups.len();
             out.groups.push(RequestGroup {
                 seqs: vec![seq],
-                texts: vec![text.trim().to_string()],
+                texts: vec![text.clone()],
                 format: "codex_rollout",
             });
             out.pending = Some(group);
@@ -645,9 +637,7 @@ fn internal_goal_spans(lines: &[&str], structural: &[bool]) -> Vec<(usize, usize
 /// is independent of speaker role: legitimate reflections are AI-generated.
 /// Only definite internal scaffolding fails; quoted/ambiguous mentions do not.
 pub(crate) fn internal_contamination(text: &str) -> Option<&'static str> {
-    if is_host_context_only(text) {
-        return Some("host-injected context envelope");
-    }
+    let original = text;
     let mut text = text;
     // These are our exact bounded renderings, not arbitrary explanatory prose
     // before a tag. Every match strictly shortens the payload, so nested known
@@ -673,6 +663,10 @@ pub(crate) fn internal_contamination(text: &str) -> Option<&'static str> {
     let structural = structural_lines(&lines);
     (!internal_goal_spans(&lines, &structural).is_empty())
         .then_some("canonical codex internal goal envelope")
+        .or_else(|| {
+            (is_host_context_only(text) || (original != text && is_host_context_only(original)))
+                .then_some("host-injected context envelope")
+        })
 }
 
 /// Synthetic complete envelope built from the observed canonical header and
@@ -723,30 +717,11 @@ fn instruction_preamble_end(lines: &[&str], structural: &[bool], start: usize) -
         .find(|index| structural[*index] && lines[*index].trim() == "</INSTRUCTIONS>")
 }
 
-/// True when `text` is nothing but one complete known host envelope (blank
+/// True when `text` is nothing but recognized host scaffolding (blank
 /// lines around it ignored). Host plumbing must never become a task, an
 /// episode, or a durable memory.
 pub(crate) fn is_host_context_only(text: &str) -> bool {
-    let lines: Vec<_> = text.lines().collect();
-    let structural = structural_lines(&lines);
-    let Some(start) = lines.iter().position(|line| !line.trim().is_empty()) else {
-        return false;
-    };
-    if let Some(end) = instruction_preamble_end(&lines, &structural, start)
-        && lines[end + 1..].iter().all(|line| line.trim().is_empty())
-    {
-        return true;
-    }
-    let trimmed = lines[start].trim();
-    let Some((_open, close)) = HOST_CONTEXT_TAGS.iter().find(|(open, _)| trimmed == *open) else {
-        return false;
-    };
-    let Some(end) = ((start + 1)..lines.len())
-        .find(|index| structural[*index] && lines[*index].trim() == *close)
-    else {
-        return false;
-    };
-    lines[end + 1..].iter().all(|line| line.trim().is_empty())
+    !text.trim().is_empty() && normalize_user_text(text).is_empty()
 }
 
 fn trim_wrapper_separator(text: &str) -> &str {
@@ -856,86 +831,76 @@ fn normalize_user_text(text: &str) -> String {
     let mut removed = vec![false; lines.len()];
     let mut replacements: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
-    // Remove leading host envelopes first. Codex may put one in the same text
-    // block as the AGENTS.md preamble or the human request; heading detection
-    // below must run on what actually survives, otherwise the envelope's own
-    // first line masks the heading and the boilerplate leaks through.
-    for start in 0..lines.len() {
-        if removed[start] || lines[start].trim().is_empty() {
-            continue;
-        }
+    // Each complete leading host envelope can expose another envelope. Stop
+    // as soon as real text starts or a validated request boundary is consumed.
+    let mut cursor = 0;
+    while let Some(start) = (cursor..lines.len()).find(|&i| !lines[i].trim().is_empty()) {
         if !structural[start] {
             break;
         }
-        let trimmed = lines[start].trim();
-        let Some((open, close)) = HOST_CONTEXT_TAGS
-            .into_iter()
-            .find(|(open, _)| trimmed.starts_with(open))
-        else {
-            break;
-        };
-        if let Some(tail) = host_context_prefix(trimmed) {
+        let heading = lines[start].trim();
+        if let Some(tail) = host_context_prefix(heading) {
             if tail.trim().is_empty() {
                 removed[start] = true;
-            } else {
-                replacements.insert(start, tail);
-                break;
+                cursor = start + 1;
+                continue;
             }
-        } else if trimmed == open {
-            if let Some(end) =
-                ((start + 1)..lines.len()).find(|j| structural[*j] && lines[*j].trim() == close)
-            {
-                removed[start..=end].fill(true);
-            } else {
-                break;
-            }
-        } else {
+            replacements.insert(start, tail);
             break;
         }
-    }
-    if let Some(start) = lines
-        .iter()
-        .enumerate()
-        .position(|(i, l)| !removed[i] && !l.trim().is_empty())
-    {
-        if let Some(end) = instruction_preamble_end(&lines, &structural, start) {
+        let closed_after = |start: usize, close: &str| {
+            ((start + 1)..lines.len()).find(|&i| structural[i] && lines[i].trim() == close)
+        };
+        if let Some(end) = instruction_preamble_end(&lines, &structural, start).or_else(|| {
+            HOST_CONTEXT_TAGS
+                .iter()
+                .find(|(open, _)| heading == *open)
+                .and_then(|(_, close)| closed_after(start, close))
+        }) {
             removed[start..=end].fill(true);
+            cursor = end + 1;
+            continue;
         }
-        let heading = lines[start].trim();
-        let request = ((start + 1)..lines.len())
-            .find(|j| structural[*j] && lines[*j].trim() == "## My request:");
-        let wrapper_end = request.unwrap_or(lines.len());
-        let response = heading == "# Response annotations:"
-            && ((start + 1)..wrapper_end)
-                .any(|j| structural[j] && lines[j].trim() == "<response-annotations>")
-            && ((start + 1)..wrapper_end)
-                .any(|j| structural[j] && lines[j].trim() == "</response-annotations>");
-        let files = heading == "# Files mentioned by the user:"
-            && ((start + 1)..wrapper_end).any(|j| {
-                structural[j] && lines[j].trim().starts_with("## ") && lines[j].contains(": ")
-            });
-        if structural[start] && (response || files) {
-            if let Some(request) = request {
-                removed[start..=request].fill(true);
-            } else if response
-                && let Some(end) = ((start + 1)..lines.len())
-                    .find(|j| structural[*j] && lines[*j].trim() == "</response-annotations>")
+        if heading == "<codex_internal_context source=\"goal\">"
+            && let Some((_, end)) =
+                internal_goal_spans(&lines[start..], &structural[start..]).last()
+        {
+            let end = start + end;
+            removed[start..=end].fill(true);
+            cursor = end + 1;
+            continue;
+        }
+        let annotation_open = match heading {
+            "<response-annotations>" => Some(start),
+            "# Response annotations:" => ((start + 1)..lines.len())
+                .take_while(|&i| !structural[i] || !lines[i].trim_start().starts_with('#'))
+                .find(|&i| structural[i] && lines[i].trim() == "<response-annotations>"),
+            _ => None,
+        };
+        if let Some(end) =
+            annotation_open.and_then(|open| closed_after(open, "</response-annotations>"))
+        {
+            removed[start..=end].fill(true);
+            cursor = end + 1;
+            if let Some(request) = (cursor..lines.len()).find(|&i| !lines[i].trim().is_empty())
+                && structural[request]
+                && lines[request].trim() == "## My request:"
             {
-                removed[start..=end].fill(true);
+                removed[request] = true;
+                break;
             }
-            // A files preamble without the request boundary has no known end;
-            // preserve it rather than deleting potentially real outside text.
+            continue;
         }
-        if structural[start]
-            && heading == "<response-annotations>"
-            && let Some(end) = ((start + 1)..lines.len()).find(|index| {
-                structural[*index] && lines[*index].trim() == "</response-annotations>"
+        if heading == "# Files mentioned by the user:"
+            && let Some(request) = closed_after(start, "## My request:")
+            && ((start + 1)..request).any(|i| {
+                structural[i] && lines[i].trim().starts_with("## ") && lines[i].contains(": ")
             })
         {
-            let request = ((end + 1)..lines.len())
-                .find(|index| structural[*index] && lines[*index].trim() == "## My request:");
-            removed[start..=request.unwrap_or(end)].fill(true);
+            removed[start..=request].fill(true);
         }
+        // A files preamble without the request boundary has no known end.
+        break;
     }
     let visible: Vec<_> = lines
         .iter()
@@ -1051,27 +1016,28 @@ fn is_codex_turn(value: &serde_json::Value) -> bool {
 /// `text` blocks; Codex rollout messages use `input_text`/`output_text` —
 /// anything else in a block array (tool_use, reasoning, ...) is not prose.
 fn content_texts(content: &serde_json::Value) -> Vec<String> {
+    prose_blocks(content)
+        .into_iter()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+// Both user representations preserve original line boundaries until host
+// envelopes have been classified. Assistant rendering may trim afterwards.
+fn prose_blocks(content: &serde_json::Value) -> Vec<&str> {
     match content {
-        serde_json::Value::String(text) => {
-            let text = text.trim();
-            if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![text.to_string()]
-            }
-        }
+        serde_json::Value::String(text) => vec![text.as_str()],
         serde_json::Value::Array(blocks) => blocks
             .iter()
             .filter(|block| {
                 matches!(
-                    block.get("type").and_then(serde_json::Value::as_str),
-                    Some("text") | Some("input_text") | Some("output_text")
+                    block["type"].as_str(),
+                    Some("text" | "input_text" | "output_text")
                 )
             })
-            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
+            .filter_map(|block| block["text"].as_str())
             .collect(),
         _ => Vec::new(),
     }
@@ -1652,6 +1618,120 @@ mod tests {
         assert_eq!(groups.groups.len(), 1);
         assert_eq!(groups.groups[0].seqs, vec![2]);
         assert_eq!(groups.groups[0].texts, vec!["本地有未提交的代码么？"]);
+    }
+
+    #[test]
+    fn host_prefix_policy_is_shared_across_codex_user_representations() {
+        let environment = "<environment_context>\nworkspace\n</environment_context>";
+        let instructions = "# AGENTS.md instructions\n<INSTRUCTIONS>\nRun tests.\n</INSTRUCTIONS>";
+        let annotations = "# Response annotations:\n<response-annotations>\n## My request:\nnot human prose\n</response-annotations>";
+        let stacked =
+            format!("{instructions}\n{SYNTHETIC_INTERNAL_GOAL}\n{environment}\n{annotations}");
+        let literal = environment
+            .lines()
+            .map(|line| format!("    {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let real_headings = "Keep this prose.\n## My request:\nAnd this heading.";
+        for (text, expected) in [
+            (stacked.clone(), None),
+            (
+                format!("{stacked}\n## My request:\nActual request"),
+                Some("Actual request"),
+            ),
+            (
+                format!("{annotations}\n{real_headings}"),
+                Some(real_headings),
+            ),
+            (literal.clone(), Some(literal.as_str())),
+        ] {
+            for raw in [
+                codex_user(&text),
+                [
+                    event_task_started("one", "composer"),
+                    codex_user(&text),
+                    event_user_message("one", &text),
+                ]
+                .join("\n"),
+            ] {
+                let parsed = parse_turns(&raw);
+                assert!(parsed.recognized);
+                let actual: Vec<_> = parsed
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.segments)
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(actual, expected.into_iter().collect::<Vec<_>>());
+                let groups = request_groups(&raw);
+                assert_eq!(groups.groups.len(), usize::from(expected.is_some()));
+            }
+        }
+        assert!(internal_contamination(&stacked).is_some());
+        assert!(internal_contamination(&format!("Verify before retrying: {stacked}")).is_some());
+        assert!(internal_contamination(&literal).is_none());
+    }
+
+    #[test]
+    fn sidechain_events_and_protocol_only_tails_never_become_prose() {
+        let mut sidechain: serde_json::Value =
+            serde_json::from_str(&event_user_message("turn", "subagent text")).unwrap();
+        sidechain["isSidechain"] = true.into();
+        let raw = [
+            event_task_started("turn", "composer"),
+            sidechain.to_string(),
+        ]
+        .join("\n");
+        let developer = r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"host only"}]}}"#;
+        let tool = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"one","output":"tool only"}}"#;
+        for input in [&raw, developer, tool] {
+            assert_eq!(transcript_to_turns(input), Some(vec![]));
+            assert!(transcript_to_text(input).is_empty());
+            assert!(request_groups(input).groups.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_annotation_event_prompts_only_keep_the_real_request() {
+        let envelope =
+            "# Response annotations:\n<response-annotations>\n[]\n</response-annotations>";
+        let rollout = |text: &str| {
+            [
+                event_task_started("composer", "composer"),
+                codex_user(text),
+                event_user_message("composer", text),
+                serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}).to_string(),
+            ]
+            .join("\n")
+        };
+        let raw = rollout(envelope);
+        let parsed = parse_turns(&raw);
+        assert!(parsed.recognized);
+        assert!(parsed.turns.iter().all(|turn| turn.role != TurnRole::User));
+        assert!(request_groups(&raw).groups.is_empty());
+        assert!(
+            crate::outcome_inference::evidence_from_transcript(&raw)
+                .task
+                .is_none()
+        );
+        assert!(
+            crate::outcome_inference::infer_outcome_from_transcript(&raw, None)
+                .await
+                .is_none()
+        );
+
+        let raw = rollout(&format!("{envelope}\n## My request:\nFix the parser."));
+        let users: Vec<_> = parse_turns(&raw)
+            .turns
+            .into_iter()
+            .filter(|turn| turn.role == TurnRole::User)
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].segments, ["Fix the parser."]);
+        let groups = request_groups(&raw);
+        assert_eq!(groups.groups.len(), 1);
+        assert_eq!(groups.groups[0].seqs, [2]);
+        assert_eq!(groups.groups[0].texts, ["Fix the parser."]);
     }
 
     #[test]

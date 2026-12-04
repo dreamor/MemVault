@@ -261,11 +261,10 @@ async fn judge_one(
     // both the prompt and the verbatim-grounding check. Unrecognized/plain
     // text keeps the parser's raw-passthrough behavior.
     let normalized_transcript = transcript_to_text(transcript);
-    let transcript = if normalized_transcript.trim().is_empty() {
-        transcript
-    } else {
-        normalized_transcript.as_str()
-    };
+    let transcript = normalized_transcript.as_str();
+    if transcript.trim().is_empty() {
+        return Ok(None);
+    }
     let user = format!(
         "Rule injected at session start:\n{rule}\n\nSession transcript (tail):\n{}",
         transcript_tail(transcript, MAX_TRANSCRIPT_CHARS)
@@ -1023,6 +1022,27 @@ mod tests {
         assert_eq!(report.must_followed, 1);
         assert_eq!(report.compliance_rate, Some(1.0));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn scaffold_only_jsonl_does_not_reach_the_judge() {
+        struct NeverJudge;
+        #[async_trait]
+        impl LlmExtractor for NeverJudge {
+            async fn extract(&self, _: &str) -> Result<Vec<ExtractedMemory>> {
+                panic!("no conversation left to judge")
+            }
+            async fn json_chat(&self, _: &str, _: &str) -> Result<Option<String>> {
+                panic!("filtered protocol text must not become evidence")
+            }
+        }
+        let raw = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\nworkspace\n</environment_context>"}]}}).to_string();
+        assert!(
+            judge_one(&NeverJudge, "Reply in Chinese", &raw, "snapshot")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

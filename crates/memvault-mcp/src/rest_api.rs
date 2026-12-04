@@ -3414,7 +3414,7 @@ async fn get_effectiveness_report(
         .compliance
         .ok_or_else(|| api_error("Compliance tracking is not enabled"))?;
     let summary = cs
-        .get_effectiveness_summary(params.agent_id.as_deref(), params.limit)
+        .get_effectiveness_report(params.agent_id.as_deref(), params.limit)
         .await
         .map_err(http_error)?;
     Ok(ApiResponse::success(serde_json::json!(summary)))

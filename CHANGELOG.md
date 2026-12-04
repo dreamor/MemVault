@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Batch approve or reject loaded Dashboard review candidates, with confirmation,
+  progress, and per-item errors. Pending failures remain selected for retry.
+
+### Fixed
+
+- Close stale linked compliance records with unavailable transcripts as unknown
+  after a grace period. Keep active or already queued sessions untouched.
+- Distinguish Inbox load failures from an empty queue and prevent approval of
+  edit proposals whose targets are missing.
+- Use the same host-envelope policy for mirrored and composer transcripts,
+  including stacked prefixes, literal examples, and protocol-only tails. Do not
+  submit fully filtered transcripts to the compliance judge as raw JSONL.
+- In Dashboard stats, distinguish unavailable rates from zero rates, show
+  injection counts and pending sessions, and label MUST-only rates explicitly.
+- Normalize Codex composer event prompts before selecting tasks. Annotation-only
+  messages no longer create request groups or outcome episodes.
+- Skip automatically inferred successes for very short requests with no
+  friction, even when they invoke tools. Check skill drafts for matching
+  normalized seed steps and do not report matching title templates as duplicates.
+- Skip compliance logging for manual CLI injection previews. Recover missing
+  finalize jobs for idle Codex and Claude Code transcripts without displacing
+  an existing job. Show recent and all-time compliance and effectiveness coverage.
+
 ### Documentation
 
 - Synced the environment-variable reference and runbook with the code:

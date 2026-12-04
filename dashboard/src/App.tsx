@@ -44,7 +44,7 @@ import {
   getMemoryRelations,
   getMemoryEvidence,
   EvidenceChainView,
-  EffectivenessSummary,
+  EffectivenessReport,
   SessionPreview,
   recordOutcome,
   listEpisodes,
@@ -220,6 +220,8 @@ function App() {
   const [tab, setTab] = useState<Tab>("memories");
   const [memories, setMemories] = useState<MemoryView[]>([]);
   const [pendingReview, setPendingReview] = useState<MemoryView[]>([]);
+  const [reviewLoaded, setReviewLoaded] = useState(false);
+  const [reviewLoadError, setReviewLoadError] = useState<string | null>(null);
   const memoriesRequestId = useRef(0);
   const pendingReviewRequestId = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -248,7 +250,7 @@ function App() {
   const [complianceError, setComplianceError] = useState<string | null>(null);
   const [sessionDetail, setSessionDetail] = useState<ComplianceReport | null>(null);
   const [sessionDetailError, setSessionDetailError] = useState<string | null>(null);
-  const [effectiveness, setEffectiveness] = useState<EffectivenessSummary | null>(null);
+  const [effectiveness, setEffectiveness] = useState<EffectivenessReport | null>(null);
   const [effectivenessError, setEffectivenessError] = useState<string | null>(null);
   const [sessionPreview, setSessionPreview] = useState<SessionPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -334,6 +336,24 @@ function App() {
   const [quickEditText, setQuickEditText] = useState("");
   const [quickEditError, setQuickEditError] = useState<string | null>(null);
   const [reviewRejectFor, setReviewRejectFor] = useState<string | null>(null);
+  const [reviewSelection, setReviewSelection] = useState<Set<string>>(new Set());
+  const [reviewBatch, setReviewBatch] = useState<{ action: "approve" | "reject"; ids: string[] } | null>(null);
+  const [reviewBatchProgress, setReviewBatchProgress] = useState<number | null>(null);
+  const [reviewBatchResult, setReviewBatchResult] = useState<{
+    succeeded: number;
+    failures: { id: string; message: string }[];
+  } | null>(null);
+  const reviewWriteLock = useRef(false);
+  const [reviewWriting, setReviewWriting] = useState(false);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const reviewBatchTrigger = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (reviewBatch || !reviewBatchTrigger.current) return;
+    const trigger = reviewBatchTrigger.current;
+    reviewBatchTrigger.current = null;
+    (trigger.isConnected && !trigger.disabled ? trigger : reviewHeading.current)?.focus();
+  }, [reviewBatch]);
   const [supersedeFor, setSupersedeFor] = useState<string | null>(null);
   const [supersedeTargetId, setSupersedeTargetId] = useState("");
   const [supersedeError, setSupersedeError] = useState<string | null>(null);
@@ -439,8 +459,16 @@ function App() {
       const result = await getInbox();
       if (requestId !== pendingReviewRequestId.current) return;
       setPendingReview(result);
+      setReviewLoaded(true);
+      setReviewLoadError(null);
+      const pendingIds = new Set(result.map((m) => m.id));
+      setReviewSelection((previous) => {
+        const remaining = new Set([...previous].filter((id) => pendingIds.has(id)));
+        return remaining.size === previous.size ? previous : remaining;
+      });
     } catch (e) {
-      console.error("Failed to load pending review:", e);
+      if (requestId !== pendingReviewRequestId.current) return;
+      setReviewLoadError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -825,14 +853,93 @@ function App() {
     }
   }
 
+  const reviewSelected = pendingReview.filter((m) => reviewSelection.has(m.id));
+  const reviewSelectedIds = reviewSelected.map((m) => m.id);
+  const reviewAllSelected = pendingReview.length > 0 && reviewSelected.length === pendingReview.length;
+  const reviewTargets = reviewSelected.flatMap((m) => m.proposal ? [m.proposal.target_id] : []);
+  const reviewApprovalConflict = new Set(reviewTargets).size !== reviewTargets.length
+    || reviewTargets.some((id) => reviewSelection.has(id));
+  const reviewApprovalTargetGone = reviewSelected.some((m) => m.proposal?.target_content === null);
+  const reviewBatchStale = reviewBatch !== null && (
+    reviewLoadError !== null || reviewBatch.ids.some((id) => !reviewSelection.has(id))
+    || (reviewBatch.action === "approve" && (reviewApprovalTargetGone || reviewApprovalConflict))
+  );
+
+  function startReviewWrite() {
+    if (reviewWriteLock.current) return false;
+    reviewWriteLock.current = true;
+    setReviewWriting(true);
+    return true;
+  }
+
+  function finishReviewWrite() {
+    reviewWriteLock.current = false;
+    setReviewWriting(false);
+  }
+
+  function refreshReviewAfterWrite(succeeded: Set<string>) {
+    // If the refresh fails, the inbox must still not show successfully processed rows.
+    setPendingReview((previous) => previous.filter((m) => !succeeded.has(m.id)));
+    setReviewSelection((previous) => new Set([...previous].filter((id) => !succeeded.has(id))));
+    setSelected((previous) => previous && succeeded.has(previous.id) ? null : previous);
+    loadPendingReview();
+    loadMemories();
+    loadStats();
+  }
+
+  function toggleReviewItem(id: string) {
+    setReviewSelection((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function openReviewBatch(action: "approve" | "reject", trigger: HTMLButtonElement) {
+    reviewBatchTrigger.current = trigger;
+    setReviewBatch({ action, ids: reviewSelectedIds });
+  }
+
+  function closeReviewBatch() {
+    if (!reviewWriteLock.current) setReviewBatch(null);
+  }
+
+  async function confirmReviewBatch() {
+    if (!reviewBatch || reviewBatchStale || !startReviewWrite()) return;
+    setReviewBatchProgress(0);
+    setReviewBatchResult(null);
+    const write = reviewBatch.action === "approve" ? approveMemory : rejectPendingMemory;
+    const succeeded = new Set<string>();
+    const failures: { id: string; message: string }[] = [];
+    try {
+      for (const id of reviewBatch.ids) {
+        try {
+          await write(id);
+          succeeded.add(id);
+        } catch (e) {
+          failures.push({ id, message: e instanceof Error ? e.message : String(e) });
+        }
+        setReviewBatchProgress(succeeded.size + failures.length);
+      }
+      setReviewBatchResult({ succeeded: succeeded.size, failures });
+      refreshReviewAfterWrite(succeeded);
+    } finally {
+      setReviewBatchProgress(null);
+      setReviewBatch(null);
+      finishReviewWrite();
+    }
+  }
+
   async function handleApprove(id: string) {
+    if (!startReviewWrite()) return;
     try {
       await approveMemory(id);
-      loadMemories();
-      loadPendingReview();
-      setSelected(null);
+      refreshReviewAfterWrite(new Set([id]));
     } catch (e) {
       console.error("Approve failed:", e);
+    } finally {
+      finishReviewWrite();
     }
   }
 
@@ -857,17 +964,15 @@ function App() {
   }
 
   async function confirmReviewReject() {
-    if (!reviewRejectFor) return;
+    if (!reviewRejectFor || !startReviewWrite()) return;
     try {
       await rejectPendingMemory(reviewRejectFor);
-      loadPendingReview();
-      loadMemories();
-      loadStats();
-      setSelected(null);
+      refreshReviewAfterWrite(new Set([reviewRejectFor]));
     } catch (e) {
       console.error("Reject failed:", e);
     } finally {
       setReviewRejectFor(null);
+      finishReviewWrite();
     }
   }
 
@@ -881,15 +986,15 @@ function App() {
   }
 
   async function submitQuickEdit() {
-    if (!quickEditFor) return;
+    if (!quickEditFor || !startReviewWrite()) return;
     try {
       await editPendingMemory(quickEditFor.id, { editedContent: quickEditText });
-      loadMemories();
-      loadPendingReview();
-      setSelected(null);
+      refreshReviewAfterWrite(new Set([quickEditFor.id]));
       setQuickEditFor(null);
     } catch (e) {
       setQuickEditError(String(e));
+    } finally {
+      finishReviewWrite();
     }
   }
 
@@ -1269,7 +1374,7 @@ function App() {
 
   return (
     <div className="app">
-      <header className="header">
+      <header className="header" inert={reviewBatch !== null}>
         <div className="brand">
           <img className="brand-mark" src="/memvault-logo.png" alt="" aria-hidden="true" />
           <h1>MemVault</h1>
@@ -1286,7 +1391,7 @@ function App() {
               {tabKey === "memories" && t("tab.memories", { count: memories.length })}
               {tabKey === "episodic" && t("tab.episodic", { count: episodes.length })}
               {tabKey === "search" && t("tab.search")}
-              {tabKey === "review" && t("tab.review", { count: pendingReview.length })}
+              {tabKey === "review" && (reviewLoaded && reviewLoadError === null ? t("tab.review", { count: pendingReview.length }) : t("tab.reviewUncounted"))}
               {tabKey === "stats" && t("tab.stats")}
               {tabKey === "system" && t("tab.system")}
               {tabKey === "data" && t("tab.data")}
@@ -1330,7 +1435,7 @@ function App() {
         )}
       </header>
 
-      <main className="content" role="main">
+      <main className="content" role="main" inert={reviewBatch !== null}>
         {tab === "memories" && (
           <div className="memories-panel">
             <div className="list-toolbar">
@@ -1601,8 +1706,65 @@ function App() {
 
         {tab === "review" && (
           <div className="review-panel">
-            <h2>{t("review.title", { count: pendingReview.length })}</h2>
-            {pendingReview.length === 0 ? (
+            <h2 ref={reviewHeading} tabIndex={-1}>{reviewLoaded && reviewLoadError === null ? t("review.title", { count: pendingReview.length }) : t("review.titleUncounted")}</h2>
+            {reviewLoadError && (
+              <div className="review-batch-toolbar review-card-actions">
+                <span role="alert">{t("review.loadFailed", { error: reviewLoadError })}</span>
+                <button onClick={loadPendingReview}>{t("review.retry")}</button>
+              </div>
+            )}
+            {reviewLoaded && reviewLoadError === null && pendingReview.length > 0 && (
+              <div className="review-batch-toolbar" role="group" aria-label={t("review.batchControls")}>
+                <label className="review-select-all">
+                  <input
+                    type="checkbox"
+                    checked={reviewAllSelected}
+                    ref={(input) => {
+                      if (input) input.indeterminate = !reviewAllSelected && reviewSelected.length > 0;
+                    }}
+                    disabled={reviewWriting}
+                    onChange={() => setReviewSelection(new Set(reviewAllSelected ? [] : pendingReview.map((m) => m.id)))}
+                  />
+                  {t("review.selectAllLoaded")}
+                </label>
+                <span>{t("review.selectedCount", { count: reviewSelected.length })}</span>
+                <div className="review-batch-buttons review-card-actions">
+                  <button
+                    className="approve"
+                    disabled={reviewWriting || reviewSelected.length === 0 || reviewApprovalConflict || reviewApprovalTargetGone}
+                    onClick={(e) => openReviewBatch("approve", e.currentTarget)}
+                  >{t("review.approveSelected")}</button>
+                  <button
+                    className="reject"
+                    disabled={reviewWriting || reviewSelected.length === 0}
+                    onClick={(e) => openReviewBatch("reject", e.currentTarget)}
+                  >{t("review.rejectSelected")}</button>
+                </div>
+                {reviewApprovalConflict && <p className="review-batch-notice">{t("review.batchConflict")}</p>}
+                {reviewApprovalTargetGone && <p className="review-batch-notice">{t("review.batchTargetGone")}</p>}
+              </div>
+            )}
+            {reviewBatchResult && (
+              <div className="review-batch-result">
+                <p role="status">{t("review.batchResult", {
+                  succeeded: reviewBatchResult.succeeded,
+                  failed: reviewBatchResult.failures.length,
+                })}</p>
+                {reviewBatchResult.failures.length > 0 && (
+                  <details>
+                    <summary>{t("review.batchFailureDetails")}</summary>
+                    <ul>
+                      {reviewBatchResult.failures.map(({ id, message }) => (
+                        <li key={id}><code>{id}</code>: {message}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+            {reviewLoadError ? null : !reviewLoaded ? (
+              <p className="empty" role="status">{t("review.loading")}</p>
+            ) : pendingReview.length === 0 ? (
               <p className="empty">{t("review.empty")}</p>
             ) : (
               pendingReview.map((m) => (
@@ -1661,11 +1823,20 @@ function App() {
                       </ul>
                     </div>
                   )}
+                  <label className="review-select-item">
+                    <input
+                      type="checkbox"
+                      aria-label={t("review.selectItem", { content: m.content.slice(0, 80), id: m.id })}
+                      checked={reviewSelection.has(m.id)}
+                      disabled={reviewWriting}
+                      onChange={() => toggleReviewItem(m.id)}
+                    />
+                  </label>
                   <MemoryCard memory={m} onClick={() => setSelected(m)} />
                   <div className="review-actions review-card-actions">
-                    <button className="approve" onClick={() => handleApprove(m.id)}>{t("review.approve")}</button>
-                    <button onClick={() => openQuickEdit(m)}>{t("review.quickEdit")}</button>
-                    <button className="reject" onClick={() => openReviewReject(m.id)}>{t("review.reject")}</button>
+                    <button className="approve" disabled={reviewWriting || m.proposal?.target_content === null} onClick={() => handleApprove(m.id)}>{t("review.approve")}</button>
+                    <button disabled={reviewWriting || m.proposal?.target_content === null} onClick={() => openQuickEdit(m)}>{t("review.quickEdit")}</button>
+                    <button className="reject" disabled={reviewWriting} onClick={() => openReviewReject(m.id)}>{t("review.reject")}</button>
                   </div>
                 </div>
               ))
@@ -1712,45 +1883,70 @@ function App() {
                 <>
                   <div className="stat-grid compliance-grid">
                     <StatCard label={t("stats.sessions")} value={compliance.total_sessions} />
+                    {compliance.recent && (
+                      <>
+                        <StatCard label={t("stats.injected")} value={compliance.recent.total_injected} />
+                        <StatCard label={t("stats.pending")} value={compliance.recent.pending} />
+                        <StatCard label={t("stats.unknown")} value={compliance.recent.unknown} />
+                        <StatCard label={t("stats.coverage")} value={formatComplianceRate(compliance.recent.coverage)} />
+                      </>
+                    )}
                     <StatCard label={t("stats.overallRate")} value={formatComplianceRate(compliance.overall_rate)} />
                     <StatCard label={t("stats.mustRate")} value={formatComplianceRate(compliance.must_rate)} />
                   </div>
+                  {compliance.all_time && (
+                    <>
+                      <h4>{t("stats.allTime")}</h4>
+                      <div className="stat-grid compliance-grid">
+                        <StatCard label={t("stats.sessions")} value={compliance.all_time.total_sessions} />
+                        <StatCard label={t("stats.injected")} value={compliance.all_time.total_injected} />
+                        <StatCard label={t("stats.pending")} value={compliance.all_time.pending} />
+                        <StatCard label={t("stats.unknown")} value={compliance.all_time.unknown} />
+                        <StatCard label={t("stats.mustRate")} value={formatComplianceRate(compliance.all_time.must_rate)} />
+                        <StatCard label={t("stats.coverage")} value={formatComplianceRate(compliance.all_time.coverage)} />
+                      </div>
+                    </>
+                  )}
                   {compliance.recent_sessions.length > 0 && (
-                    <table className="compliance-table">
-                      <thead>
-                        <tr>
-                          <th>{t("stats.colSession")}</th>
-                          <th>{t("detail.agent")}</th>
-                          <th>{t("stats.injected")}</th>
-                          <th>{t("stats.colMust")}</th>
-                          <th>{t("stats.colRef")}</th>
-                          <th>{t("stats.colRate")}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {compliance.recent_sessions.map((r) => (
-                          <tr
-                            key={r.inject_session_id}
-                            className="clickable-row"
-                            tabIndex={0}
-                            onClick={() => loadSessionDetail(r.inject_session_id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                loadSessionDetail(r.inject_session_id);
-                              }
-                            }}
-                          >
-                            <td>{r.inject_session_id}</td>
-                            <td>{r.agent_id}</td>
-                            <td>{r.total_injected}</td>
-                            <td>{r.must_followed}/{r.must_violated}</td>
-                            <td>{r.ref_followed}/{r.ref_violated}</td>
-                            <td>{formatComplianceRate(r.compliance_rate)}</td>
+                    <div className="compliance-table-scroll">
+                      <table className="compliance-table">
+                        <thead>
+                          <tr>
+                            <th>{t("stats.colSession")}</th>
+                            <th>{t("detail.agent")}</th>
+                            <th>{t("stats.injected")}</th>
+                            <th>{t("stats.colMust")}</th>
+                            <th>{t("stats.colRef")}</th>
+                            <th>{t("stats.pending")}</th>
+                            <th>{t("stats.colRate")}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody>
+                          {compliance.recent_sessions.map((r) => (
+                            <tr
+                              key={r.inject_session_id}
+                              className="clickable-row"
+                              tabIndex={0}
+                              onClick={() => loadSessionDetail(r.inject_session_id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  loadSessionDetail(r.inject_session_id);
+                                }
+                              }}
+                            >
+                              <td>{r.inject_session_id}</td>
+                              <td>{r.agent_id}</td>
+                              <td>{r.total_injected}</td>
+                              <td>{r.must_followed}/{r.must_violated}</td>
+                              <td>{r.ref_followed}/{r.ref_violated}</td>
+                              <td>{r.pending}</td>
+                              <td>{formatComplianceRate(r.compliance_rate)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                   {sessionDetailError && <p className="empty">{sessionDetailError}</p>}
                   {sessionDetail && (
@@ -1785,30 +1981,29 @@ function App() {
             {effectivenessError && (
               <p className="empty">{t("stats.effectivenessDisabled")}</p>
             )}
-            {effectiveness && (
-              <div className="stat-grid compliance-grid">
-                <StatCard label={t("stats.useful")} value={effectiveness.useful} />
-                <StatCard label={t("stats.neutral")} value={effectiveness.neutral} />
-                <StatCard label={t("stats.harmful")} value={effectiveness.harmful} />
-                <StatCard label={t("stats.insufficient")} value={effectiveness.insufficient} />
-                <StatCard label={t("stats.unjudged")} value={effectiveness.unjudged} />
-                <StatCard
-                  label={t("stats.usefulRate")}
-                  value={Math.round(effectiveness.usefulness_rate * 100)}
-                  suffix="%"
-                />
-                <StatCard
-                  label={t("stats.harmfulRate")}
-                  value={Math.round(effectiveness.harmful_rate * 100)}
-                  suffix="%"
-                />
-                <StatCard
-                  label={t("stats.coverage")}
-                  value={Math.round(effectiveness.coverage * 100)}
-                  suffix="%"
-                />
-              </div>
-            )}
+            {effectiveness && [
+              { key: "recent", label: t("stats.recentEvents", { count: effectiveness.recent_limit ?? 200 }), window: effectiveness },
+              ...(effectiveness.all_time ? [{ key: "all", label: t("stats.allTime"), window: effectiveness.all_time }] : []),
+            ].map(({ key, label, window }) => {
+              const decisive = window.useful + window.neutral + window.harmful;
+              const total = decisive + window.insufficient + window.unjudged;
+              return (
+                <section key={key}>
+                  <h4>{label}</h4>
+                  <div className="stat-grid compliance-grid">
+                    <StatCard label={t("stats.injected")} value={total} />
+                    <StatCard label={t("stats.useful")} value={window.useful} />
+                    <StatCard label={t("stats.neutral")} value={window.neutral} />
+                    <StatCard label={t("stats.harmful")} value={window.harmful} />
+                    <StatCard label={t("stats.insufficient")} value={window.insufficient} />
+                    <StatCard label={t("stats.unjudged")} value={window.unjudged} />
+                    <StatCard label={t("stats.usefulRate")} value={formatComplianceRate(decisive > 0 ? window.usefulness_rate : null)} />
+                    <StatCard label={t("stats.harmfulRate")} value={formatComplianceRate(decisive > 0 ? window.harmful_rate : null)} />
+                    <StatCard label={t("stats.coverage")} value={formatComplianceRate(total > 0 ? window.coverage : null)} />
+                  </div>
+                </section>
+              );
+            })}
           </div>
         )}
 
@@ -2463,8 +2658,37 @@ function App() {
             </div>
             {quickEditError && <p className="outcome-error" role="alert">{quickEditError}</p>}
             <div className="detail-actions">
-              <button className="approve" onClick={submitQuickEdit} disabled={!quickEditText.trim()}>{t("quickEdit.save")}</button>
+              <button className="approve" onClick={submitQuickEdit} disabled={reviewWriting || reviewLoadError !== null || !quickEditText.trim() || pendingReview.find((m) => m.id === quickEditFor.id)?.proposal?.target_content === null}>{t("quickEdit.save")}</button>
               <button className="reject" onClick={() => setQuickEditFor(null)}>{t("cancel")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reviewBatch && (
+        <div
+          className="detail-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reviewBatchTitle"
+          aria-describedby="reviewBatchHint"
+          onClick={closeReviewBatch}
+          onKeyDown={(e) => { if (e.key === "Escape") closeReviewBatch(); }}
+        >
+          <div className="detail-panel" onClick={(e) => e.stopPropagation()}>
+            <h2 id="reviewBatchTitle">{t(`review.batchTitle.${reviewBatch.action}`, { count: reviewBatch.ids.length })}</h2>
+            <p id="reviewBatchHint" className="section-hint">{t(`review.batchHint.${reviewBatch.action}`)}</p>
+            {!reviewWriting && reviewBatchStale && <p role="alert">{t("review.batchStale")}</p>}
+            {reviewBatchProgress !== null && (
+              <p role="status">{t("review.batchProgress", { done: reviewBatchProgress, total: reviewBatch.ids.length })}</p>
+            )}
+            <div className="detail-actions review-batch-buttons">
+              <button autoFocus onClick={closeReviewBatch} disabled={reviewWriting}>{t("cancel")}</button>
+              <button
+                className={reviewBatch.action}
+                onClick={confirmReviewBatch}
+                disabled={reviewWriting || reviewBatchStale}
+              >{t(reviewBatch.action === "approve" ? "review.approveSelected" : "review.rejectSelected")}</button>
             </div>
           </div>
         </div>
@@ -2915,7 +3139,7 @@ function DetailPanel({
         <div className="detail-actions">
           <button className="edit" onClick={onEdit}>{t("detail.edit")}</button>
           {!m.human_reviewed && (
-            <button className="approve" onClick={() => onApprove(m.id)}>{t("review.approve")}</button>
+            <button className="approve" disabled={m.proposal?.target_content === null} onClick={() => onApprove(m.id)}>{t("review.approve")}</button>
           )}
           <button onClick={() => onMarkRead(m.id)} title={t("detail.markReadTitle")}>{t("detail.markRead")}</button>
           <button onClick={() => onSupersede(m.id)}>{t("supersede.btn")}</button>

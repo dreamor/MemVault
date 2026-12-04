@@ -101,13 +101,54 @@ pub struct ComplianceReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggregateSummary {
     pub total_sessions: usize,
-    /// Average of session rates that have actual MUST verdicts. `None` when
+    /// Average of recent session rates that have actual MUST verdicts. `None` when
     /// every session is still pending/unknown.
     pub overall_rate: Option<f64>,
-    /// Aggregate `followed / (followed + violated)` across all sessions,
+    /// Aggregate `followed / (followed + violated)` across recent sessions,
     /// `None` when no MUST verdict exists.
     pub must_rate: Option<f64>,
     pub recent_sessions: Vec<ComplianceReport>,
+    pub recent: ComplianceCoverage,
+    pub all_time: ComplianceCoverage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComplianceCoverage {
+    pub total_sessions: usize,
+    pub total_injected: usize,
+    pub followed: usize,
+    pub violated: usize,
+    pub pending: usize,
+    pub unknown: usize,
+    /// Share of injections with a definite followed/violated verdict.
+    pub coverage: Option<f64>,
+    /// Share of definite MUST verdicts that were followed.
+    pub must_rate: Option<f64>,
+}
+
+impl ComplianceCoverage {
+    fn new(
+        total_sessions: usize,
+        total_injected: usize,
+        followed: usize,
+        violated: usize,
+        pending: usize,
+        must_followed: usize,
+        must_violated: usize,
+    ) -> Self {
+        Self {
+            total_sessions,
+            total_injected,
+            followed,
+            violated,
+            pending,
+            unknown: total_injected - followed - violated - pending,
+            coverage: (total_injected > 0)
+                .then(|| (followed + violated) as f64 / total_injected as f64),
+            must_rate: (must_followed + must_violated > 0)
+                .then(|| must_followed as f64 / (must_followed + must_violated) as f64),
+        }
+    }
 }
 
 /// Automatic judgment of whether an injected memory actually helped the task
@@ -274,7 +315,17 @@ pub struct EffectivenessSummary {
     pub harmful_rate: f64,
     /// `(useful + neutral + harmful + insufficient) / total` — how much of
     /// the queried window has been judged at all, regardless of verdict.
+    /// Zero when the window has no injection samples.
     pub coverage: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectivenessReport {
+    /// Keep the recent-window fields at the top level for existing clients.
+    #[serde(flatten)]
+    pub recent: EffectivenessSummary,
+    pub recent_limit: usize,
+    pub all_time: EffectivenessSummary,
 }
 
 fn finalize_job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ComplianceFinalizeJob> {
@@ -819,17 +870,24 @@ impl ComplianceStore {
 
     pub async fn get_report(&self, inject_session_id: &str) -> Result<ComplianceReport> {
         let conn = self.conn.lock().await;
+        Self::session_report(&conn, inject_session_id, None)
+    }
+
+    fn session_report(
+        conn: &Connection,
+        inject_session_id: &str,
+        agent_id: Option<&str>,
+    ) -> Result<ComplianceReport> {
         let mut stmt = conn.prepare(
-            "SELECT priority, status, agent_id FROM compliance_events WHERE inject_session_id = ?1"
+            "SELECT priority, status, agent_id FROM compliance_events WHERE inject_session_id = ?1 AND (?2 IS NULL OR agent_id = ?2)"
         ).map_err(|e| MemVaultError::Storage(e.to_string()))?;
 
-        let rows: Vec<(String, String, String)> = stmt
-            .query_map([inject_session_id], |row| {
+        let rows: Vec<(String, Option<String>, String)> = stmt
+            .query_map(rusqlite::params![inject_session_id, agent_id], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
-            .map_err(|e| MemVaultError::Storage(e.to_string()))?
-            .filter_map(|r| r.ok())
-            .collect();
+            .and_then(Iterator::collect::<rusqlite::Result<_>>)
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
 
         if rows.is_empty() {
             return Ok(ComplianceReport {
@@ -854,22 +912,22 @@ impl ComplianceStore {
 
         for (priority, status, _) in &rows {
             let is_must = priority == "MUST";
-            match status.as_str() {
-                "followed" => {
+            match status.as_deref() {
+                Some("followed") => {
                     if is_must {
                         must_followed += 1;
                     } else {
                         ref_followed += 1;
                     }
                 }
-                "violated" => {
+                Some("violated") => {
                     if is_must {
                         must_violated += 1;
                     } else {
                         ref_violated += 1;
                     }
                 }
-                "pending" => pending += 1,
+                Some("pending") => pending += 1,
                 _ => {}
             }
         }
@@ -901,35 +959,47 @@ impl ComplianceStore {
     ) -> Result<AggregateSummary> {
         let conn = self.conn.lock().await;
 
-        let query = if agent_id.is_some() {
-            "SELECT DISTINCT inject_session_id FROM compliance_events WHERE agent_id = ?1 ORDER BY created_at DESC LIMIT ?2"
-        } else {
-            "SELECT DISTINCT inject_session_id FROM compliance_events ORDER BY created_at DESC LIMIT ?2"
-        };
+        let mut stmt = conn.prepare(
+            "SELECT inject_session_id FROM compliance_events
+             WHERE (?1 IS NULL OR agent_id = ?1)
+             GROUP BY inject_session_id ORDER BY MAX(created_at) DESC, MAX(batch_seq) DESC LIMIT ?2",
+        ).map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let session_ids = stmt
+            .query_map(
+                rusqlite::params![agent_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| row.get::<_, String>(0),
+            )
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        drop(stmt);
+        let all_time = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT inject_session_id), COUNT(*),
+                    COUNT(CASE WHEN status = 'followed' THEN 1 END),
+                    COUNT(CASE WHEN status = 'violated' THEN 1 END),
+                    COUNT(CASE WHEN status = 'pending' THEN 1 END),
+                    COUNT(CASE WHEN priority = 'MUST' AND status = 'followed' THEN 1 END),
+                    COUNT(CASE WHEN priority = 'MUST' AND status = 'violated' THEN 1 END)
+             FROM compliance_events WHERE (?1 IS NULL OR agent_id = ?1)",
+                [agent_id],
+                |row| {
+                    Ok(ComplianceCoverage::new(
+                        row.get::<_, i64>(0)? as usize,
+                        row.get::<_, i64>(1)? as usize,
+                        row.get::<_, i64>(2)? as usize,
+                        row.get::<_, i64>(3)? as usize,
+                        row.get::<_, i64>(4)? as usize,
+                        row.get::<_, i64>(5)? as usize,
+                        row.get::<_, i64>(6)? as usize,
+                    ))
+                },
+            )
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
 
-        let session_ids: Vec<String> = if let Some(aid) = agent_id {
-            let mut stmt = conn
-                .prepare(query)
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?;
-            stmt.query_map(rusqlite::params![aid, limit as i64], |row| row.get(0))
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?
-                .filter_map(|r| r.ok())
-                .collect()
-        } else {
-            let mut stmt = conn.prepare("SELECT DISTINCT inject_session_id FROM compliance_events ORDER BY created_at DESC LIMIT ?1")
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?;
-            stmt.query_map([limit as i64], |row| row.get(0))
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?
-                .filter_map(|r| r.ok())
-                .collect()
-        };
-
-        drop(conn);
-
-        let mut reports = Vec::new();
-        for sid in &session_ids {
-            reports.push(self.get_report(sid).await?);
-        }
+        let reports = session_ids
+            .iter()
+            .map(|sid| Self::session_report(&conn, sid, agent_id))
+            .collect::<Result<Vec<_>>>()?;
 
         let total_sessions = reports.len();
         let (mut total_must_f, mut total_must_v) = (0usize, 0usize);
@@ -945,12 +1015,21 @@ impl ComplianceStore {
             }
         }
 
-        let must_total = total_must_f + total_must_v;
-        let must_rate = if must_total > 0 {
-            Some(total_must_f as f64 / must_total as f64)
-        } else {
-            None
-        };
+        let recent = ComplianceCoverage::new(
+            total_sessions,
+            reports.iter().map(|r| r.total_injected).sum(),
+            reports
+                .iter()
+                .map(|r| r.must_followed + r.ref_followed)
+                .sum(),
+            reports
+                .iter()
+                .map(|r| r.must_violated + r.ref_violated)
+                .sum(),
+            reports.iter().map(|r| r.pending).sum(),
+            total_must_f,
+            total_must_v,
+        );
         let overall_rate = if rated_sessions > 0 {
             Some(rate_sum / rated_sessions as f64)
         } else {
@@ -960,8 +1039,10 @@ impl ComplianceStore {
         Ok(AggregateSummary {
             total_sessions,
             overall_rate,
-            must_rate,
+            must_rate: recent.must_rate,
             recent_sessions: reports,
+            recent,
+            all_time,
         })
     }
 
@@ -1213,6 +1294,101 @@ impl ComplianceStore {
              SET status = ?1, reported_at = ?2, reason = ?3
              WHERE status = 'pending' AND created_at < ?4",
             rusqlite::params![status_str, now, reason, before.to_rfc3339()],
+        )
+        .map_err(|e| MemVaultError::Storage(e.to_string()))
+    }
+
+    /// Page through supported hook sessions that have pending rows but no
+    /// outstanding job. File activity must still be checked before enqueue.
+    pub async fn idle_finalize_candidates(
+        &self,
+        before: DateTime<Utc>,
+        after_host: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.host_session_id, MAX(e.agent_id) FROM compliance_events e
+             LEFT JOIN compliance_finalize_jobs j ON j.host_session_id = e.host_session_id
+             WHERE e.host_session_id > ?1 AND e.status = 'pending'
+               AND (j.id IS NULL OR j.status = 'done')
+             GROUP BY e.host_session_id
+             HAVING MAX(e.created_at) < ?2 AND COUNT(DISTINCT e.agent_id) = 1
+               AND LOWER(MAX(e.agent_id)) IN ('codex', 'claude', 'claude-code')
+             ORDER BY e.host_session_id LIMIT ?3",
+            )
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        stmt.query_map(
+            rusqlite::params![after_host, before.to_rfc3339(), limit as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .and_then(Iterator::collect)
+        .map_err(|e| MemVaultError::Storage(e.to_string()))
+    }
+
+    /// Enqueue an idle snapshot only if no newer injection or SessionEnd job
+    /// won the race while the worker was reading the transcript.
+    pub async fn enqueue_idle_finalize_job(
+        &self,
+        host_session_id: &str,
+        agent_id: &str,
+        before: DateTime<Utc>,
+        transcript_path: &str,
+        transcript_tail: &str,
+    ) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO compliance_finalize_jobs
+                (host_session_id, agent_id, transcript_path, transcript_tail,
+                 status, attempts, available_at, created_at, updated_at)
+             SELECT ?1, ?2, ?3, ?4, 'queued', 0, ?5, ?5, ?5
+             WHERE EXISTS (
+                 SELECT 1 FROM compliance_events WHERE host_session_id = ?1
+                   AND agent_id = ?2 AND status = 'pending' AND created_at < ?6
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM compliance_events WHERE host_session_id = ?1 AND created_at >= ?6
+             )
+             ON CONFLICT(host_session_id) DO UPDATE SET
+                 agent_id = excluded.agent_id, transcript_path = excluded.transcript_path,
+                 transcript_tail = excluded.transcript_tail, status = 'queued', attempts = 0,
+                 available_at = excluded.available_at, updated_at = excluded.updated_at,
+                 last_error = NULL, lease_token = NULL
+             WHERE compliance_finalize_jobs.status = 'done'",
+            rusqlite::params![
+                host_session_id,
+                agent_id,
+                transcript_path,
+                transcript_tail,
+                now,
+                before.to_rfc3339()
+            ],
+        )
+        .map(|count| count > 0)
+        .map_err(|e| MemVaultError::Storage(e.to_string()))
+    }
+
+    /// Close an old linked batch when transcript recovery found no usable evidence.
+    /// Recheck for fresh injections and newly queued jobs in the write itself.
+    pub async fn close_idle_without_transcript(
+        &self,
+        host_session_id: &str,
+        agent_id: &str,
+        before: DateTime<Utc>,
+    ) -> Result<usize> {
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "UPDATE compliance_events
+             SET status = 'unknown', reported_at = ?4,
+                 reason = 'idle host session; transcript unavailable after 24-hour grace period'
+             WHERE host_session_id = ?1 AND agent_id = ?2 AND status = 'pending'
+               AND NOT EXISTS (
+                   SELECT 1 FROM compliance_events WHERE host_session_id = ?1 AND created_at >= ?3
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM compliance_finalize_jobs WHERE host_session_id = ?1 AND status != 'done'
+               )",
+            rusqlite::params![host_session_id, agent_id, before.to_rfc3339(), Utc::now().to_rfc3339()],
         )
         .map_err(|e| MemVaultError::Storage(e.to_string()))
     }
@@ -1495,21 +1671,20 @@ impl ComplianceStore {
         .map_err(|e| MemVaultError::Storage(e.to_string()))
     }
 
-    /// Safety net for rows that no `SessionEnd` ever reported: close pending
-    /// rows older than `older_than` as `unknown`.
-    ///
-    /// `SessionEnd` covers hook-driven sessions, but injections recorded by
-    /// MCP/REST callers (or hosts without a session-end event) can still be
-    /// left pending forever — the exact shape that used to make the aggregate
-    /// report look vacuously perfect. Called from `SessionStart`, so the
-    /// backlog can never grow without bound.
+    /// Age out unlinked rows. Linked rows may still have an active host,
+    /// recoverable transcript, or a queued judge job; age alone cannot close them.
     pub async fn sweep_stale_pending(&self, older_than: chrono::Duration) -> Result<usize> {
-        self.finalize_stale_pending(
-            Utc::now() - older_than,
-            ComplianceStatus::Unknown,
-            Some("stale pending sweep at session start; no compliance report arrived"),
+        let now = Utc::now();
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "UPDATE compliance_events
+             SET status = 'unknown', reported_at = ?1,
+                 reason = 'stale unlinked injection; no compliance report arrived'
+             WHERE status = 'pending' AND created_at < ?2
+               AND (host_session_id IS NULL OR TRIM(host_session_id) = '')",
+            rusqlite::params![now.to_rfc3339(), (now - older_than).to_rfc3339()],
         )
-        .await
+        .map_err(|e| MemVaultError::Storage(e.to_string()))
     }
 
     /// Injections for `agent_id` not yet judged for effectiveness, created at
@@ -1639,43 +1814,61 @@ impl ComplianceStore {
         limit: usize,
     ) -> Result<EffectivenessSummary> {
         let conn = self.conn.lock().await;
+        Self::effectiveness_window(&conn, agent_id, i64::try_from(limit).unwrap_or(i64::MAX))
+    }
 
-        let rows: Vec<Option<String>> = if let Some(aid) = agent_id {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT effectiveness FROM compliance_events WHERE agent_id = ?1
-                     ORDER BY created_at DESC LIMIT ?2",
-                )
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?;
-            stmt.query_map(rusqlite::params![aid, limit as i64], |row| row.get(0))
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?
-                .filter_map(|r| r.ok())
-                .collect()
+    pub async fn get_effectiveness_report(
+        &self,
+        agent_id: Option<&str>,
+        limit: usize,
+    ) -> Result<EffectivenessReport> {
+        let conn = self.conn.lock().await;
+        Ok(EffectivenessReport {
+            recent: Self::effectiveness_window(
+                &conn,
+                agent_id,
+                i64::try_from(limit).unwrap_or(i64::MAX),
+            )?,
+            recent_limit: limit,
+            all_time: Self::effectiveness_window(&conn, agent_id, -1)?,
+        })
+    }
+
+    fn effectiveness_window(
+        conn: &Connection,
+        agent_id: Option<&str>,
+        limit: i64,
+    ) -> Result<EffectivenessSummary> {
+        let source = if limit < 0 {
+            "SELECT effectiveness FROM compliance_events WHERE (?1 IS NULL OR agent_id = ?1)"
         } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT effectiveness FROM compliance_events
-                     ORDER BY created_at DESC LIMIT ?1",
-                )
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?;
-            stmt.query_map([limit as i64], |row| row.get(0))
-                .map_err(|e| MemVaultError::Storage(e.to_string()))?
-                .filter_map(|r| r.ok())
-                .collect()
+            "SELECT effectiveness FROM compliance_events WHERE (?1 IS NULL OR agent_id = ?1)
+             ORDER BY created_at DESC, batch_seq DESC LIMIT ?2"
         };
-
-        let total = rows.len();
-        let (mut useful, mut neutral, mut harmful, mut insufficient, mut unjudged) =
-            (0usize, 0usize, 0usize, 0usize, 0usize);
-        for verdict in &rows {
-            match verdict.as_deref() {
-                Some("useful") => useful += 1,
-                Some("neutral") => neutral += 1,
-                Some("harmful") => harmful += 1,
-                Some("insufficient_context") => insufficient += 1,
-                _ => unjudged += 1,
-            }
+        let sql = format!(
+            "SELECT COUNT(*),
+            COUNT(CASE WHEN effectiveness = 'useful' THEN 1 END),
+            COUNT(CASE WHEN effectiveness = 'neutral' THEN 1 END),
+            COUNT(CASE WHEN effectiveness = 'harmful' THEN 1 END),
+            COUNT(CASE WHEN effectiveness = 'insufficient_context' THEN 1 END)
+            FROM ({source})"
+        );
+        let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<[usize; 5]> {
+            Ok([
+                row.get::<_, i64>(0)? as usize,
+                row.get::<_, i64>(1)? as usize,
+                row.get::<_, i64>(2)? as usize,
+                row.get::<_, i64>(3)? as usize,
+                row.get::<_, i64>(4)? as usize,
+            ])
+        };
+        let [total, useful, neutral, harmful, insufficient] = if limit < 0 {
+            conn.query_row(&sql, [agent_id], read)
+        } else {
+            conn.query_row(&sql, rusqlite::params![agent_id, limit], read)
         }
+        .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let unjudged = total - useful - neutral - harmful - insufficient;
 
         let decided = useful + neutral + harmful;
         let usefulness_rate = if decided > 0 {
@@ -1691,7 +1884,7 @@ impl ComplianceStore {
         let coverage = if total > 0 {
             (useful + neutral + harmful + insufficient) as f64 / total as f64
         } else {
-            1.0
+            0.0
         };
 
         Ok(EffectivenessSummary {
@@ -1710,6 +1903,170 @@ impl ComplianceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reports_distinguish_recent_coverage_from_historical_verdicts() {
+        let store = ComplianceStore::new(":memory:").unwrap();
+        let empty = store.get_effectiveness_report(None, 10).await.unwrap();
+        assert_eq!((empty.recent.coverage, empty.all_time.coverage), (0.0, 0.0));
+        store
+            .record_injection("old", "rule", &Priority::Must, "codex")
+            .await
+            .unwrap();
+        let since = Utc::now() - chrono::Duration::minutes(1);
+        let id = store
+            .pending_since("codex", since, 1)
+            .await
+            .unwrap()
+            .remove(0)
+            .id;
+        store
+            .record_effectiveness(&id, EffectivenessVerdict::Useful, None)
+            .await
+            .unwrap();
+        store
+            .report("old", "rule", ComplianceStatus::Followed, None)
+            .await
+            .unwrap();
+        store
+            .record_injection("new", "rule", &Priority::Must, "codex")
+            .await
+            .unwrap();
+        store
+            .record_injection("other-agent", "rule", &Priority::Must, "claude")
+            .await
+            .unwrap();
+
+        let effectiveness = store
+            .get_effectiveness_report(Some("codex"), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                effectiveness.recent.coverage,
+                effectiveness.all_time.coverage
+            ),
+            (0.0, 0.5)
+        );
+        let wire = serde_json::to_value(&effectiveness).unwrap();
+        assert_eq!(wire["coverage"], 0.0);
+        assert_eq!(wire["all_time"]["useful"], 1);
+
+        let compliance = store.get_summary(Some("codex"), 1).await.unwrap();
+        assert_eq!(compliance.recent.pending, 1);
+        assert_eq!(compliance.recent.coverage, Some(0.0));
+        assert_eq!(compliance.overall_rate, None);
+        assert_eq!(compliance.all_time.must_rate, Some(1.0));
+        assert_eq!(compliance.all_time.coverage, Some(0.5));
+        assert_eq!(compliance.all_time.total_sessions, 2);
+    }
+
+    #[tokio::test]
+    async fn idle_finalize_does_not_override_a_real_job_or_a_fresh_injection() {
+        let store = ComplianceStore::new(":memory:").unwrap();
+        let cutoff = Utc::now() + chrono::Duration::hours(1);
+        for host in ["done", "queued", "missing"] {
+            if host == "done" {
+                store
+                    .enqueue_finalize_job(host, "codex", None, None)
+                    .await
+                    .unwrap();
+                let job = store.claim_next_finalize_job().await.unwrap().unwrap();
+                store
+                    .complete_finalize_job(job.id, job.lease_token.as_deref().unwrap(), None)
+                    .await
+                    .unwrap();
+            } else if host == "queued" {
+                store
+                    .enqueue_finalize_job(host, "codex", None, Some("real hook"))
+                    .await
+                    .unwrap();
+            }
+            store
+                .record_injection_with_host_session(
+                    host,
+                    "rule",
+                    &Priority::Must,
+                    "codex",
+                    Some(host),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .close_idle_without_transcript("queued", "codex", cutoff)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .close_idle_without_transcript(
+                    "missing",
+                    "codex",
+                    cutoff - chrono::Duration::hours(2)
+                )
+                .await
+                .unwrap(),
+            0
+        );
+        let candidates = store
+            .idle_finalize_candidates(cutoff, "", 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|(host, _)| host.as_str())
+                .collect::<Vec<_>>(),
+            ["done", "missing"]
+        );
+        assert!(
+            !store
+                .enqueue_idle_finalize_job(
+                    "missing",
+                    "codex",
+                    cutoff - chrono::Duration::hours(2),
+                    "path",
+                    "idle evidence"
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .enqueue_idle_finalize_job("queued", "codex", cutoff, "path", "idle evidence")
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .enqueue_idle_finalize_job("done", "codex", cutoff, "path", "idle evidence")
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .enqueue_idle_finalize_job("missing", "codex", cutoff, "path", "idle evidence")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .sweep_stale_pending(chrono::Duration::seconds(-60))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            store
+                .idle_finalize_candidates(cutoff, "", 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn finalize_jobs_are_idempotent_and_claimed_once() {
