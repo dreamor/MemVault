@@ -324,6 +324,7 @@ Users install with:
 
 ```bash
 brew install dreamor/tap/memvault
+brew services start memvault
 ```
 
 The formula pins `depends_on arch: :arm64` — there are no prebuilt Intel macOS

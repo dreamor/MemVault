@@ -69,6 +69,7 @@ export PATH="$HOME/.memvault/bin:$PATH"
 
 # Homebrew(Apple Silicon):
 #   brew install dreamor/tap/memvault
+#   brew services start memvault
 
 # 或从 crates.io 安装:
 #   cargo install memvault-cli memvault-mcp
