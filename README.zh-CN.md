@@ -101,7 +101,7 @@ memvault-cli dedup && memvault-cli decay
 
 ```bash
 memvault-cli --version
-# memvault 0.7.16
+# memvault 0.7.17
 
 # 冒烟检查:列出已保存记忆(验证数据库正常)
 memvault-cli list
@@ -400,6 +400,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Stop hook 的 `outcome --infer` 记录 `Resolved` 所需的最低摩擦分;`0` 关闭该下限(与 `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` 同构) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | 接受 LLM 判定(而非规则下限)所需的 `outcome --infer` 最低置信度 | `0.6` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` / `_MIN_WORK_EVENTS` / `_MIN_TASK_CHARS` | 置信 LLM `success` 的"实质工作"门槛:请求至少满足其一——N 次工具调用(默认 1)、N 个 assistant 工作事件(默认 2)、任务文本至少 N 字符(默认 40)才记录为 episode,否则跳过;每项设 `0` 可单独关闭,显式宿主 API 上报的 outcome 不受影响 | `1` / `2` / `40` |
+| `MEMVAULT_HOOK_OUTCOME_SHORT_TASK_CHARS` | 无摩擦的自动成功请求最少 Unicode 字符数，即使已调用工具；`0` 关闭此门槛 | `16` |
 | `MEMVAULT_HOOK_COMPLIANCE` | 设为 `1` 时,`SessionEnd` 只把本次注入的 pending 合规行写入持久队列后立即返回;由常驻 REST server 的后台 worker 稍后判定。transcript 缺失、无 LLM、报错或超时都会把剩余行记为 `unknown`,绝不伪造 `followed` | `1` |
 | `MEMVAULT_COMPLIANCE_WORKER_TIMEOUT_SECS` | 合规 worker 单个 job 的判定上限秒数;超时后剩余行记为 `unknown` | `300` |
 | `MEMVAULT_COMPLIANCE_WORKER_POLL_MS` | 合规 worker 空闲时的轮询间隔(毫秒) | `1000` |
@@ -485,19 +486,19 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 
 | 包 | 版本 | 安装 / 来源 |
 |---|---|---|
-| `memvault-core`(crates.io) | 0.7.16 | 库依赖 |
-| `memvault-cli` · `memvault-mcp` · `memvault-proxy`(crates.io) | 0.7.16 | `cargo install memvault-cli memvault-mcp memvault-proxy` |
-| `@dreamor/dsh-memvault`(npm) | 0.7.16 | npm registry(dsh Cordis 插件,见下表) |
+| `memvault-core`(crates.io) | 0.7.17 | 库依赖 |
+| `memvault-cli` · `memvault-mcp` · `memvault-proxy`(crates.io) | 0.7.17 | `cargo install memvault-cli memvault-mcp memvault-proxy` |
+| `@dreamor/dsh-memvault`(npm) | 0.7.17 | npm registry(dsh Cordis 插件,见下表) |
 
 **已发布插件与版本**——各自独立 bump 版本:
 
 | 插件 | 版本 | 分发渠道 |
 |---|---|---|
-| Claude Code / Codex 插件包([`plugins/memvault/`](plugins/memvault/)) | 0.7.16 | `dreamor/memvault` marketplace |
-| Gemini CLI 扩展(`gemini-extension.json`) | 0.7.16 | `gemini extensions install` |
-| Qoder 插件(`.qoder-plugin/`) | 0.7.16 | 仓库内 manifest |
+| Claude Code / Codex 插件包([`plugins/memvault/`](plugins/memvault/)) | 0.7.17 | `dreamor/memvault` marketplace |
+| Gemini CLI 扩展(`gemini-extension.json`) | 0.7.17 | `gemini extensions install` |
+| Qoder 插件(`.qoder-plugin/`) | 0.7.17 | 仓库内 manifest |
 | Obsidian 插件([`obsidian-plugin/`](obsidian-plugin/)) | 0.3.8 | [`dreamor/memvault-obsidian`](https://github.com/dreamor/memvault-obsidian)(BRAT / 社区目录) |
-| dsh Cordis 插件([`dsh-plugin/`](dsh-plugin/)) | 0.7.16 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
+| dsh Cordis 插件([`dsh-plugin/`](dsh-plugin/)) | 0.7.17 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
 
 **Tier 1 —— 一条命令装原生插件**(记忆由 hook 注入;host 有生命周期 hook 的,抽取默认关闭、按需开启):
 

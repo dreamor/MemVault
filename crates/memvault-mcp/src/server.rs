@@ -2965,7 +2965,7 @@ impl MemVaultMcp {
     }
 
     #[tool(
-        description = "Get a compliance report for injection sessions: with inject_session_id, followed/violated/pending counts plus compliance_rate for that session; without it, an aggregate summary (total_sessions, overall_rate, must_rate, recent_sessions) filtered by optional agent_id and limit (default 10). compliance_rate/overall_rate/must_rate are null when no real MUST verdict exists yet (all pending/unknown); null never means 100%. Use report_compliance to record follow/violation status — this tool only reads it.",
+        description = "Get a compliance report for injection sessions: with inject_session_id, followed/violated/pending counts plus compliance_rate for that session; without it, recent and all_time coverage and pending/unknown counts, plus the recent session reports and MUST rates. Optional agent_id scopes both windows and limit bounds recent sessions (default 10). compliance_rate/overall_rate/must_rate are null when no real MUST verdict exists yet (all pending/unknown); null never means 100%. Use report_compliance to record follow/violation status — this tool only reads it.",
         annotations(
             title = "Get Compliance Report",
             read_only_hint = true,
@@ -3005,7 +3005,7 @@ impl MemVaultMcp {
     }
 
     #[tool(
-        description = "Get automatic effectiveness judgments for injected memories: useful/neutral/harmful/insufficient_context rates, judged automatically from record_outcome — independent of manual report_compliance. Optional agent_id filters the summary and limit defaults to 10. Read-only; returns JSON and does not change records.",
+        description = "Get automatic effectiveness judgments for injected memories: useful/neutral/harmful/insufficient_context rates, judged automatically from record_outcome — independent of manual report_compliance. Includes all-time counts and a recent window (limit defaults to 10); agent_id filters both. Read-only; returns JSON and does not change records.",
         annotations(
             title = "Get Effectiveness Report",
             read_only_hint = true,
@@ -3026,7 +3026,7 @@ impl MemVaultMcp {
             .ok_or_else(|| McpError::internal_error("Compliance tracking is not enabled", None))?;
 
         let summary = cs
-            .get_effectiveness_summary(params.agent_id.as_deref(), params.limit)
+            .get_effectiveness_report(params.agent_id.as_deref(), params.limit)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(CallToolResult::success(vec![ContentBlock::text(

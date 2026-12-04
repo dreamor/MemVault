@@ -155,12 +155,29 @@ async fn flag_skills_for_revision(
     flagged
 }
 
+pub(crate) fn step_signature(steps: &[String]) -> Vec<String> {
+    let mut normalized: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            step.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        })
+        .filter(|step| !step.is_empty())
+        .collect();
+    // Seeds are independent past requests, not ordered procedural steps.
+    normalized.sort_unstable();
+    normalized.dedup();
+    normalized
+}
+
 /// Repeated same-type success may be a reusable procedure in disguise. Once
 /// the count of successes for a task_type reaches [`SKILL_DRAFT_THRESHOLD`],
 /// propose ONE skill draft (trigger = task_type, steps seeded from the task
 /// descriptions) and put it in the review queue — distillation proposes,
 /// humans dispose. Returns the draft's id, or `None` when the threshold
-/// isn't reached or a draft already exists for that task_type.
+/// isn't reached or a draft already exists for that label or those steps.
 async fn maybe_draft_skill(store: &dyn MemoryStore, input: &OutcomeInput) -> Option<String> {
     let task_type = input.task_type.as_deref()?;
 
@@ -182,31 +199,43 @@ async fn maybe_draft_skill(store: &dyn MemoryStore, input: &OutcomeInput) -> Opt
         return None;
     }
 
-    // Already drafted for this task_type? Don't spam the review queue.
-    let existing = store
-        .search(crate::models::SearchQuery {
-            query: String::new(),
-            namespace: Some(input.namespace.clone()),
-            type_filter: Some(MemoryType::Skill),
-            top_k: 100,
-            ..crate::models::SearchQuery::new(String::new())
-        })
-        .await
-        .map(|o| o.results)
-        .unwrap_or_default();
-    let already_drafted = existing.iter().any(|r| {
-        r.memory.tags.iter().any(|t| t == SKILL_DRAFT_TAG)
-            && r.memory.tags.iter().any(|t| t == task_type)
-    });
-    if already_drafted {
-        return None;
-    }
-
     let steps: Vec<String> = successes
         .iter()
         .take(SKILL_DRAFT_THRESHOLD)
         .map(|e| e.task.clone())
         .collect();
+    let signature = step_signature(&steps);
+
+    // The task label is judge-authored. Compare the actual seeded steps too,
+    // rather than comparing the nearly identical draft description template.
+    let mut offset = 0;
+    const PAGE_SIZE: usize = 100;
+    loop {
+        let existing = match store.list(Some(&input.namespace), PAGE_SIZE, offset).await {
+            Ok(page) => page,
+            Err(error) => {
+                warn!(%error, "failed to check for duplicate skill drafts");
+                return None;
+            }
+        };
+        if existing.iter().any(|memory| {
+            memory.memory_type == MemoryType::Skill
+                && !crate::router::is_archived(memory)
+                && memory.superseded_by.is_none()
+                && !memory.is_expired_at(chrono::Utc::now())
+                && memory.tags.iter().any(|t| t == SKILL_DRAFT_TAG)
+                && (memory.tags.iter().any(|t| t == task_type)
+                    || memory.skill_meta.as_ref().is_some_and(|meta| {
+                        !signature.is_empty() && step_signature(&meta.steps) == signature
+                    }))
+        }) {
+            return None;
+        }
+        if existing.len() < PAGE_SIZE {
+            break;
+        }
+        offset += existing.len();
+    }
 
     if let Some(step) = steps
         .iter()
@@ -898,6 +927,39 @@ mod tests {
         assert!(
             fourth.skill_draft_id.is_none(),
             "no duplicate draft once one exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_drafts_compare_seed_steps_not_generated_titles() {
+        let store = std::sync::Arc::new(SqliteStore::in_memory().unwrap());
+        for (label, tasks, expect_draft) in [
+            ("deploy", ["build docs", "ship code", "check release"], true),
+            (
+                "release",
+                ["Check  release", "Build docs", "Ship code"],
+                false,
+            ),
+            ("debug", ["inspect log", "run trace", "read crash"], true),
+        ] {
+            let mut draft = None;
+            for task in tasks {
+                draft = record_outcome(store.as_ref(), success_input(task, label), None)
+                    .await
+                    .unwrap()
+                    .skill_draft_id;
+            }
+            assert_eq!(draft.is_some(), expect_draft, "{label}");
+        }
+        let audit = crate::dedup::Deduplicator::new(store, None)
+            .scan(None)
+            .await
+            .unwrap();
+        assert!(
+            audit
+                .duplicates
+                .iter()
+                .all(|pair| !pair.new_content.starts_with("Skill draft:"))
         );
     }
 

@@ -171,7 +171,10 @@ thinking-enabled model for shadow evaluation, set
 `MEMVAULT_COMPLIANCE_JUDGE_PROVIDER`, `_API_BASE`, `_API_KEY`, `_MODEL`,
 `MEMVAULT_COMPLIANCE_JUDGE_EXTRA_BODY='{"enable_thinking":true}'` (single-quote
 the JSON so a shell `source` keeps the inner quotes; the CLI strips one outer
-layer itself), and optionally `MEMVAULT_COMPLIANCE_JUDGE_MAX_TOKENS`. A
+layer itself), and optionally `MEMVAULT_COMPLIANCE_JUDGE_MAX_TOKENS`.
+If the initial judge attempt frequently ends with `finish_reason=length`,
+increase its token budget or disable thinking using your provider's request
+options to avoid spending an extra retry. A
 malformed judge env value no longer degrades silently: `memvault-cli status`
 reports it as `Config check: ✗`, and the worker refuses to claim queued jobs,
 leaving pending rows untouched — and therefore still judgeable — until the
@@ -184,8 +187,23 @@ worker reaps `running` jobs stalled for more than ten minutes both at startup
 and periodically while it runs, while an active job heartbeats its lease
 every 30 seconds to avoid duplicate judging. A reclaimed worker is fenced by
 the lease token for both job state and verdict writes, and batch watermarks use
-a monotonic event sequence rather than SQLite `rowid`. The `SessionStart` stale
-sweep still closes any rows left pending beyond 24 hours.
+a monotonic event sequence rather than SQLite `rowid`. Every five minutes the
+HTTP worker also looks for missing finalize jobs for Codex and Claude Code.
+It requires both an injection and a readable host transcript that have been
+idle for at least six hours. Still-active transcripts are left pending. If no
+readable transcript is found after 24 hours and no finalize job is outstanding,
+the worker closes the pending rows as `unknown` with the reason recorded.
+Set `MEMVAULT_HOOK_COMPLIANCE=0` in the REST service environment to disable
+idle recovery, and in the hook environment to disable
+new `SessionEnd` deliveries. `SessionStart` only sweeps unlinked rows beyond
+24 hours; running
+`memvault-cli session-start` without a hook session ID previews the injection
+without adding a compliance row.
+
+Compliance reports show `recent` and `all_time` coverage (definite verdicts
+divided by injections) alongside pending and unknown counts. A high MUST
+compliance rate applies only to definite MUST verdicts. Effectiveness reports
+retain recent counts at the top level and add `recent_limit` and `all_time`.
 
 ---
 

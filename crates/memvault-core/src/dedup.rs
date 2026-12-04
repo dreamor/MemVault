@@ -214,23 +214,48 @@ impl Deduplicator {
             .filter(is_dedup_candidate)
             .collect();
         let mut duplicates = Vec::new();
-        let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+        struct Seen<'a> {
+            memory: &'a Memory,
+            words: Vec<String>,
+            steps: Option<Vec<String>>,
+        }
+        let mut seen: Vec<Seen<'_>> = Vec::new();
 
         for mem in &memories {
             let words = Self::tokenize(&mem.content);
-
+            // The generated skill-draft title describes the template, not the workflow.
+            let steps = mem
+                .tags
+                .iter()
+                .any(|tag| tag == crate::models::SKILL_DRAFT_TAG)
+                .then(|| {
+                    mem.skill_meta
+                        .as_ref()
+                        .map(|meta| crate::episode::step_signature(&meta.steps))
+                        .unwrap_or_default()
+                });
             let mut is_dup = false;
-            for (seen_id, seen_words) in &seen {
-                let sim = Self::ordered_similarity(&words, seen_words);
+            for seen in &seen {
+                let sim = match (&steps, &seen.steps) {
+                    (None, None) => Self::ordered_similarity(&words, &seen.words),
+                    (Some(a), Some(b))
+                        if !a.is_empty() && a == b && mem.namespace == seen.memory.namespace =>
+                    {
+                        1.0
+                    }
+                    _ => continue,
+                };
                 if sim > self.similarity_threshold {
                     duplicates.push(DuplicatePair {
-                        existing_id: seen_id.clone(),
+                        existing_id: seen.memory.id.clone(),
                         existing_content: "".to_string(),
                         new_content: mem.content.clone(),
                         similarity: sim,
                         // Same rule as check_duplicate: a digit change is an
                         // update, not a pure duplicate (C4 follow-up).
-                        action: if sim > 0.95 && !Self::carries_value_update(&words, seen_words) {
+                        action: if sim > 0.95
+                            && (steps.is_some() || !Self::carries_value_update(&words, &seen.words))
+                        {
                             DedupAction::Skip
                         } else {
                             DedupAction::Merge
@@ -242,7 +267,11 @@ impl Deduplicator {
             }
 
             if !is_dup {
-                seen.push((mem.id.clone(), words));
+                seen.push(Seen {
+                    memory: mem,
+                    words,
+                    steps,
+                });
             }
         }
 
