@@ -1171,6 +1171,12 @@ struct ResolvedExtract {
     /// does not keep re-extracting (and re-saving) its earlier turns.
     segments: Vec<(usize, SourceRole, String)>,
     friction: Option<memvault_core::friction::FrictionScore>,
+    /// Last transcript line index this run consumed even though the
+    /// transcript contained no extractable turns (host-only or
+    /// automation-only rows). `Some` only for a recognized transcript with
+    /// zero turns; the hook still advances its watermark so the same file is
+    /// not rescanned forever just because there is no human task in it.
+    consumed_through: Option<usize>,
 }
 
 /// Resolve the text for `extract`: explicit `--text`, else a transcript file
@@ -1263,6 +1269,7 @@ fn resolve_extract_text(
         return Ok(Some(ResolvedExtract {
             segments: vec![(0, role, text)],
             friction: None,
+            consumed_through: None,
         }));
     }
     let Some(path) = transcript_path else {
@@ -1316,27 +1323,41 @@ fn resolve_extract_text(
     // recognized transcript is split into per-turn, role-tagged segments so
     // extraction can tell the user's own words from an assistant paraphrase
     // or a quoted document line — see `ResolvedExtract::segments`.
+    let mut consumed_through = None;
     let segments = if source == "text" {
         vec![(0, SourceRole::User, raw)]
     } else {
         match memvault_core::transcript::transcript_to_turns(&raw) {
-            Some(turns) => turns
-                .into_iter()
-                .map(|(seq, role, text)| {
-                    let role = match role {
-                        memvault_core::transcript::TurnRole::User => SourceRole::User,
-                        memvault_core::transcript::TurnRole::Assistant => SourceRole::Agent,
-                    };
-                    (seq, role, text)
-                })
-                .collect(),
+            Some(turns) => {
+                let turns: Vec<_> = turns
+                    .into_iter()
+                    .map(|(seq, role, text)| {
+                        let role = match role {
+                            memvault_core::transcript::TurnRole::User => SourceRole::User,
+                            memvault_core::transcript::TurnRole::Assistant => SourceRole::Agent,
+                        };
+                        (seq, role, text)
+                    })
+                    .collect();
+                if turns.is_empty() {
+                    // A recognized transcript with no prose turns still has
+                    // line identity. Mark it consumed so a Stop-hook firing
+                    // on the same file does not rescan it forever.
+                    consumed_through = Some(raw.lines().count().saturating_sub(1));
+                }
+                turns
+            }
             // Nothing recognized as a host transcript turn — likely a plain
             // session log pasted in. Provenance is not confirmed to be the
             // user, so it must not be extracted with `SourceRole::User`.
             None => vec![(0, SourceRole::Unknown, raw)],
         }
     };
-    Ok(Some(ResolvedExtract { segments, friction }))
+    Ok(Some(ResolvedExtract {
+        segments,
+        friction,
+        consumed_through,
+    }))
 }
 
 /// Outcome of the optional LLM stage, kept separate from the rule-based
@@ -3010,8 +3031,11 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             // Explicit --transcript wins over the payload's transcript_path.
             let transcript_path =
                 transcript.or_else(|| hook.as_ref().and_then(|h| h.transcript_path.clone()));
-            let Some(ResolvedExtract { segments, friction }) =
-                resolve_extract_text(text, transcript_path, via_hook, &source)?
+            let Some(ResolvedExtract {
+                segments,
+                friction,
+                consumed_through,
+            }) = resolve_extract_text(text, transcript_path, via_hook, &source)?
             else {
                 return Ok(());
             };
@@ -3041,7 +3065,12 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             // a Stop hook is actually reporting on; keep that tail on every
             // run, not just the first one.
             let segments = resume_window(segments, prior_last_seq);
-            let new_max_seq = segments.iter().map(|(seq, _, _)| *seq).max();
+            let new_max_seq = segments
+                .iter()
+                .map(|(seq, _, _)| *seq)
+                .max()
+                .or(consumed_through)
+                .map(|seq| seq.max(prior_last_seq.unwrap_or(0)));
 
             // Only the hook's automatic path may contact a configured LLM.
             // A manual `--text` extraction is deliberately rule-only: the
@@ -6833,6 +6862,53 @@ mod tests {
             first_run.len(),
             "replaying the same transcript turns must not add new memories"
         );
+    }
+
+    #[tokio::test]
+    async fn test_extract_hook_advances_watermark_for_host_only_transcript() {
+        // A recognized transcript can contain friction-heavy tool rows and no
+        // prose turns (automation/host-only sessions). The friction gate lets
+        // it through, nothing is extractable, but the watermark must still
+        // move so the same file is not rescanned forever.
+        let db = temp_db();
+        let transcript_path = write_temp_transcript(
+            "host-only-watermark",
+            concat!(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"permission denied"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"permission denied"}]}}"#,
+                "\n",
+            ),
+        );
+        let hook_path = write_hook_payload_with_session(&transcript_path, "sess-host-only");
+
+        run(cli(
+            db.clone(),
+            Commands::Extract {
+                text: None,
+                save: true,
+                agent_id: "claude-code".to_string(),
+                transcript: None,
+                hook_input: Some(hook_path),
+                approve: false,
+                source: "auto".to_string(),
+            },
+        ))
+        .await
+        .unwrap();
+
+        assert!(list_all(&db).await.is_empty());
+        let store = SqliteStore::new(std::path::Path::new(&db)).unwrap();
+        let watermark = store
+            .get_trace_watermark("extract-cli:claude-code", "sess-host-only")
+            .await
+            .unwrap()
+            .expect("a recognized host-only transcript must advance the watermark");
+        assert_eq!(watermark.last_seq, 3);
     }
 
     #[tokio::test]
