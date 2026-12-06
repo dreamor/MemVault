@@ -822,6 +822,28 @@ fn host_image_notice(line: &str) -> Option<String> {
     None
 }
 
+/// Extract the user-authored `annotation` fields from a
+/// `<response-annotations>` JSON array. The surrounding envelope and the
+/// quoted assistant `text` are host scaffolding and are deliberately never
+/// returned; only comments the user actually wrote become task text.
+fn annotation_comments(lines: &[&str]) -> String {
+    let raw = lines.join("\n");
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
+        return String::new();
+    };
+    let Some(items) = value.as_array() else {
+        return String::new();
+    };
+    let comments: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("annotation").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| format!("用户批注：{text}"))
+        .collect();
+    comments.join("\n")
+}
+
 /// Strip only validated host ranges, preserving real text before/after them.
 /// `## My request:` is structural ONLY inside a known leading request wrapper;
 /// the first marker ends that wrapper, so later literal headings stay intact.
@@ -877,15 +899,28 @@ fn normalize_user_text(text: &str) -> String {
                 .find(|&i| structural[i] && lines[i].trim() == "<response-annotations>"),
             _ => None,
         };
-        if let Some(end) =
-            annotation_open.and_then(|open| closed_after(open, "</response-annotations>"))
+        if let Some(open) = annotation_open
+            && let Some(end) = closed_after(open, "</response-annotations>")
         {
-            removed[start..=end].fill(true);
+            // The heading, instructions and quoted assistant text are host
+            // scaffolding, but the `annotation` fields are comments the user
+            // wrote. Keep those comments only when the composer body is empty:
+            // an explicit request wins and the whole envelope stays out of the
+            // task, so quoted assistant prose never becomes user memory.
+            let comments = annotation_comments(&lines[(open + 1)..end]);
+            let request = ((end + 1)..lines.len())
+                .find(|&i| !lines[i].trim().is_empty())
+                .filter(|&i| structural[i] && lines[i].trim() == "## My request:");
+            let body_start = request.map_or(end + 1, |i| i + 1);
+            let has_body = (body_start..lines.len()).any(|i| !lines[i].trim().is_empty());
+            removed[start + 1..=end].fill(true);
+            if !has_body && !comments.is_empty() {
+                replacements.insert(start, comments);
+            } else {
+                removed[start] = true;
+            }
             cursor = end + 1;
-            if let Some(request) = (cursor..lines.len()).find(|&i| !lines[i].trim().is_empty())
-                && structural[request]
-                && lines[request].trim() == "## My request:"
-            {
+            if let Some(request) = request {
                 removed[request] = true;
                 break;
             }
@@ -1732,6 +1767,83 @@ mod tests {
         assert_eq!(groups.groups.len(), 1);
         assert_eq!(groups.groups[0].seqs, [2]);
         assert_eq!(groups.groups[0].texts, ["Fix the parser."]);
+    }
+
+    #[test]
+    fn annotation_comments_become_the_task_when_the_request_body_is_empty() {
+        let envelope = concat!(
+            "# Response annotations:\n",
+            "Each item contains text selected from an earlier Codex response and may include a user comment.\n",
+            "<response-annotations>\n",
+            r#"[{"id":"a1","text":"五、如果要把这个工作继续做完整，需要做什么","annotation":"继续按照这个进行，完成后继续更正这个 pr。"}]"#,
+            "\n</response-annotations>\n\n## My request:\n"
+        );
+        let raw = [
+            event_task_started("composer", "composer"),
+            codex_user(envelope),
+            event_user_message("composer", envelope),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}).to_string(),
+        ]
+        .join("\n");
+
+        let users: Vec<_> = parse_turns(&raw)
+            .turns
+            .into_iter()
+            .filter(|turn| turn.role == TurnRole::User)
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(
+            users[0].segments,
+            ["用户批注：继续按照这个进行，完成后继续更正这个 pr。"]
+        );
+        // The quoted assistant selection is context, never user speech.
+        assert!(!users[0].segments[0].contains("五、如果要把这个工作继续做完整"));
+        let groups = request_groups(&raw);
+        assert_eq!(groups.groups.len(), 1);
+        assert_eq!(
+            groups.groups[0].texts,
+            ["用户批注：继续按照这个进行，完成后继续更正这个 pr。"]
+        );
+        assert_eq!(
+            crate::outcome_inference::evidence_from_transcript(&raw)
+                .task
+                .as_deref(),
+            Some("用户批注：继续按照这个进行，完成后继续更正这个 pr。")
+        );
+    }
+
+    #[test]
+    fn annotation_comments_yield_to_an_explicit_request_body() {
+        let envelope = concat!(
+            "# Response annotations:\n",
+            "<response-annotations>\n",
+            r#"[{"annotation":"ignore this comment"}]"#,
+            "\n</response-annotations>\n\n## My request:\nFix the parser."
+        );
+        let users: Vec<_> = parse_turns(&codex_user(envelope))
+            .turns
+            .into_iter()
+            .filter(|turn| turn.role == TurnRole::User)
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].segments, ["Fix the parser."]);
+    }
+
+    #[test]
+    fn multiple_annotation_comments_are_joined_without_quoted_text() {
+        let envelope = concat!(
+            "# Response annotations:\n",
+            "<response-annotations>\n",
+            r#"[{"text":"quote one","annotation":"first"},{"text":"quote two","annotation":"second"}]"#,
+            "\n</response-annotations>"
+        );
+        let users: Vec<_> = parse_turns(&codex_user(envelope))
+            .turns
+            .into_iter()
+            .filter(|turn| turn.role == TurnRole::User)
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].segments, ["用户批注：first\n用户批注：second"]);
     }
 
     #[test]
