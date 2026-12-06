@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Remove the deprecated Homebrew post-install hook. Start the service explicitly
   after installation and restart it after upgrades to load the new binary.
+- Preserve user-authored response-annotation comments as the request when the
+  composer body is empty. Comment-less annotation envelopes are still treated
+  as host scaffolding, and an explicit `## My request:` body always wins.
+- Advance the Stop-hook extraction watermark for recognized transcripts that
+  contain no extractable prose turns, so automation/host-only files are not
+  rescanned indefinitely.
 
 ## [0.7.17] - 2026-12-04
 
