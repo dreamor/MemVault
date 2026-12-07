@@ -240,6 +240,37 @@ Verify with `claude mcp list` — `memvault` should appear.
 Cline / Continue / Cursor all accept the standard `mcpServers` JSON — same
 shape as §2.1 — in their respective config files.
 
+### 2.3.1 QwenWork (千问办公)
+
+QwenWork cannot take the shared plugin bundle: its plugin loader only wires
+`PreToolUse`/`PostToolUse` hooks, so recall/extraction/compliance are installed
+as **host hooks** instead:
+
+```bash
+sh integrations/qwenwork/install.sh      # from a clone; or pass the hooks dir
+```
+
+That merges SessionStart / Stop / SessionEnd hooks into
+`~/.qwenworkcn/settings.json` (idempotent, backs the file up, leaves other
+hooks alone) and copies the hook scripts to `~/.memvault/hooks/`. The MCP
+server still has to be pasted by hand under 连接器 → 自定义 MCP — QwenWork
+does not let an agent register a stdio server:
+
+```json
+{
+  "mcpServers": {
+    "memvault": {
+      "command": "memvault-mcp",
+      "args": ["--transport", "stdio"],
+      "env": { "MEMVAULT_AGENT_ID": "qwenwork" }
+    }
+  }
+}
+```
+
+Host quirks, the optional plugin route and troubleshooting:
+[integrations/qwenwork/README.md](../integrations/qwenwork/README.md).
+
 ### 2.4 SSE / HTTP remote MCP
 
 Start the server with `--transport sse --port 3777` and point the client at:

@@ -8,6 +8,9 @@ description: Work the MemVault review inbox — inspect auto-extracted memory dr
 Unreviewed memory is untrusted memory. Drafts arrive from auto-extraction and
 imports; the human (aided by you) decides what becomes context.
 
+**Identity.** Pass `agent_id` on `list_inbox` / `review_memory` — your host's id
+(`claude-code`, `codex`, `qwenwork`, …); the default is `unknown`.
+
 1. List pending drafts with the MemVault `list_inbox` tool or
    `memvault-cli review` on the CLI.
 2. For each draft, judge it against its source snippet:

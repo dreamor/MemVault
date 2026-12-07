@@ -96,6 +96,33 @@ gemini extensions install https://github.com/dreamor/memvault
 **DeepSeek Harness (dsh):** use the in-repo Cordis plugin — see
 [INSTALL.md §2.5](INSTALL.md#25-deepseek-harness-dsh).
 
+**QwenWork (千问办公):** the shared plugin bundle does not apply — QwenWork's
+plugin loader only wires `PreToolUse`/`PostToolUse` hooks. Install the host
+hooks instead, then paste the MCP snippet by hand (an agent cannot register a
+stdio server there):
+
+```bash
+sh integrations/qwenwork/install.sh
+```
+
+```json
+{
+  "mcpServers": {
+    "memvault": {
+      "command": "memvault-mcp",
+      "args": ["--transport", "stdio"],
+      "env": { "MEMVAULT_AGENT_ID": "qwenwork" }
+    }
+  }
+}
+```
+
+The hooks detect QwenWork on their own (`qwenwork` agent id); pass
+`agent_id: "qwenwork"` on MemVault MCP tool calls, because
+`MEMVAULT_AGENT_ID` in the server environment binds credentials only and does
+not change a call's default `agent_id` (`unknown`). Details:
+[integrations/qwenwork/README.md](../integrations/qwenwork/README.md).
+
 **Any other MCP client** (Claude Desktop, Cursor, Windsurf, Cline/Roo,
 Continue, Zed, JetBrains/Junie, VS Code Copilot Chat) — merge this object into
 the host's MCP config, with an **absolute** path to `memvault-mcp`:
