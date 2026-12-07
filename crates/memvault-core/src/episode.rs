@@ -172,6 +172,125 @@ pub(crate) fn step_signature(steps: &[String]) -> Vec<String> {
     normalized
 }
 
+/// Whether an episode task can seed a procedural draft: a concrete request
+/// with an action verb. Questions, acknowledgments and pasted host envelopes
+/// distill into steps nobody can follow (observed: draft steps like
+/// "这两个你联网再核查一下…对不对" and raw `# Response annotations:` blocks).
+fn actionable_seed_task(task: &str) -> bool {
+    let trimmed = task.trim();
+    let chars = trimmed.chars().count();
+    if !(8..=200).contains(&chars) {
+        return false;
+    }
+    if crate::transcript::is_acknowledgment(trimmed)
+        || crate::transcript::internal_contamination(trimmed).is_some()
+    {
+        return false;
+    }
+    if trimmed.contains("# Response annotations") || trimmed.contains("## My request:") {
+        return false;
+    }
+    if trimmed.contains('?') || trimmed.contains('？') {
+        return false;
+    }
+    const QUESTION_MARKERS: &[&str] = &[
+        "吗",
+        "是不是",
+        "对不对",
+        "是否",
+        "好不好",
+        "行不行",
+        "可以吗",
+        "怎么样",
+        "咋样",
+    ];
+    if QUESTION_MARKERS
+        .iter()
+        .any(|marker| trimmed.contains(marker))
+    {
+        return false;
+    }
+    const ACTION_VERBS: &[&str] = &[
+        "修复",
+        "修改",
+        "实现",
+        "添加",
+        "新增",
+        "删除",
+        "移除",
+        "更新",
+        "重构",
+        "优化",
+        "验证",
+        "测试",
+        "部署",
+        "审查",
+        "审核",
+        "合并",
+        "提交",
+        "推送",
+        "运行",
+        "执行",
+        "检查",
+        "排查",
+        "清理",
+        "配置",
+        "安装",
+        "升级",
+        "迁移",
+        "回滚",
+        "生成",
+        "发布",
+        "校对",
+        "分析",
+        "调研",
+        "整理",
+        "编写",
+        "fix",
+        "implement",
+        "add",
+        "remove",
+        "update",
+        "refactor",
+        "verify",
+        "test",
+        "deploy",
+        "review",
+        "merge",
+        "push",
+        "run",
+        "check",
+        "clean",
+        "configure",
+        "install",
+        "upgrade",
+        "migrate",
+        "generate",
+        "release",
+        "analyze",
+        "research",
+        "write",
+        "build",
+        "ship",
+        "create",
+        "move",
+        "rename",
+        "improve",
+        "handle",
+        "investigate",
+        "diagnose",
+        "reproduce",
+        "inspect",
+        "read",
+        "trace",
+        "monitor",
+        "document",
+        "sync",
+    ];
+    let lower = trimmed.to_lowercase();
+    ACTION_VERBS.iter().any(|verb| lower.contains(verb))
+}
+
 /// Repeated same-type success may be a reusable procedure in disguise. Once
 /// the count of successes for a task_type reaches [`SKILL_DRAFT_THRESHOLD`],
 /// propose ONE skill draft (trigger = task_type, steps seeded from the task
@@ -199,11 +318,28 @@ async fn maybe_draft_skill(store: &dyn MemoryStore, input: &OutcomeInput) -> Opt
         return None;
     }
 
-    let steps: Vec<String> = successes
-        .iter()
-        .take(SKILL_DRAFT_THRESHOLD)
-        .map(|e| e.task.clone())
-        .collect();
+    // Seed only from actionable, distinct requests. The old code took the
+    // first N episodes of the task type regardless of quality, so a single
+    // chat fragment or question could become a permanent "procedure".
+    let mut steps: Vec<String> = Vec::new();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for success in &successes {
+        if !actionable_seed_task(&success.task) {
+            continue;
+        }
+        let normalized = step_signature(std::slice::from_ref(&success.task));
+        if normalized.is_empty() || seen.contains(&normalized) {
+            continue;
+        }
+        seen.push(normalized);
+        steps.push(success.task.clone());
+        if steps.len() == SKILL_DRAFT_THRESHOLD {
+            break;
+        }
+    }
+    if steps.len() < SKILL_DRAFT_THRESHOLD {
+        return None;
+    }
     let signature = step_signature(&steps);
 
     // The task label is judge-authored. Compare the actual seeded steps too,
@@ -354,10 +490,21 @@ fn same_request_group(
         (Some(previous), Some(current))
             if !previous.task_seq_group.is_empty() && !current.task_seq_group.is_empty() =>
         {
-            previous.task_seq_group == current.task_seq_group
+            request_groups_overlap(&previous.task_seq_group, &current.task_seq_group)
         }
         _ => true,
     }
+}
+
+/// Two provenance groups identify the same request when their sequence sets
+/// are equal or one contains the other. The containment case is a continuation:
+/// a bare acknowledgment ("好") is merged into the parent group, so the later
+/// Stop sees `[parent..., ack]` while the first Stop saw `[parent...]`. Both are
+/// one request — first verdict wins, never a second episode for the same work.
+pub(crate) fn request_groups_overlap(previous: &[usize], current: &[usize]) -> bool {
+    previous == current
+        || previous.iter().all(|seq| current.contains(seq))
+        || current.iter().all(|seq| previous.contains(seq))
 }
 
 /// Record one task outcome: save the episode memory (embedding when an
@@ -428,7 +575,10 @@ pub async fn record_outcome(
                 (Some(previous), Some(current))
                     if !previous.task_seq_group.is_empty()
                         && !current.task_seq_group.is_empty()
-                        && previous.task_seq_group == current.task_seq_group
+                        && request_groups_overlap(
+                            &previous.task_seq_group,
+                            &current.task_seq_group,
+                        )
             );
             same_group
                 || (e.task == input.task
@@ -1152,6 +1302,61 @@ mod tests {
         let second = record_outcome(&store, b, None).await.unwrap();
         assert!(second.duplicate_of.is_none());
         assert_ne!(first.memory.id, second.memory.id);
+    }
+
+    #[test]
+    fn actionable_seed_task_rejects_chat_noise() {
+        assert!(actionable_seed_task("修复登录页提交后报 500 的问题"));
+        assert!(actionable_seed_task("deploy the checkout service"));
+        assert!(!actionable_seed_task("好"));
+        assert!(!actionable_seed_task("继续"));
+        assert!(!actionable_seed_task(
+            "这两个你联网再核查一下修复的到底对不对"
+        ));
+        assert!(!actionable_seed_task(
+            "已经安装了 0.7.17，你看看上面的问题是否都修复了"
+        ));
+        assert!(!actionable_seed_task(
+            "# Response annotations:\nEach item...\n## My request:"
+        ));
+    }
+
+    #[tokio::test]
+    async fn skill_draft_skips_questions_acks_and_annotation_envelopes() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut last = None;
+        for task in [
+            "好",
+            "这两个你联网再核查一下修复的到底对不对",
+            "已经安装了 0.7.17，你看看上面的问题是否都修复了",
+            "# Response annotations:\nEach item...\n## My request:",
+        ] {
+            last = record_outcome(&store, success_input(task, "verify"), None)
+                .await
+                .unwrap()
+                .skill_draft_id;
+        }
+        assert!(last.is_none(), "chat fragments must not seed a skill draft");
+
+        for task in [
+            "verify the migration",
+            "verify the rollback",
+            "verify the backup",
+        ] {
+            last = record_outcome(&store, success_input(task, "verify"), None)
+                .await
+                .unwrap()
+                .skill_draft_id;
+        }
+        assert!(last.is_some(), "three actionable seeds should draft");
+    }
+
+    #[test]
+    fn continuation_groups_are_one_request() {
+        assert!(request_groups_overlap(&[3], &[3, 9]));
+        assert!(request_groups_overlap(&[3, 9], &[3]));
+        assert!(request_groups_overlap(&[3, 9], &[3, 9]));
+        assert!(!request_groups_overlap(&[3], &[9]));
     }
 
     #[tokio::test]

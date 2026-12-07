@@ -3143,6 +3143,8 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     let writer =
                         memvault_core::writer::MemoryWriter::new(store.clone(), embedder.clone());
                     for e in extracted {
+                        let state_expiry =
+                            memvault_core::extractor::state_fact_expiry(&e.content, &e.memory_type);
                         let mut mem = Memory::new(
                             e.memory_type,
                             e.content,
@@ -3153,6 +3155,11 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                                 session_id: session_id.clone(),
                             },
                         );
+                        if let Some(expiry) = state_expiry {
+                            mem.expires_at = Some(expiry);
+                            mem.tags
+                                .push(memvault_core::extractor::STATE_FACT_TAG.to_string());
+                        }
                         mem.instruction = e.instruction;
                         mem.tags = e.tags;
                         mem.confidence = e.confidence;

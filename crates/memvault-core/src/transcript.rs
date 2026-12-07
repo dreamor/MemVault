@@ -324,6 +324,94 @@ pub fn normalize_user_row(value: &serde_json::Value) -> Option<String> {
     (!normalized.trim().is_empty()).then_some(normalized)
 }
 
+/// A bare confirmation/continuation ("好", "ok", "继续") carries no new task
+/// of its own: it continues the previous request. Treated as a task it yields
+/// episodes and lessons whose task text is just "好" and whose evidence belongs
+/// to the parent request.
+///
+/// Deliberately conservative: only exact acknowledgments and a tiny set of
+/// continuation phrases match. Anything with its own instruction stays its own
+/// request group.
+pub fn is_acknowledgment(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized: String = trimmed
+        .to_lowercase()
+        .chars()
+        .filter(|c| {
+            !c.is_ascii_punctuation()
+                && !"，。！？、；：…「」『』（）()".contains(*c)
+                && !c.is_whitespace()
+        })
+        .collect();
+    if normalized.is_empty() {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "好",
+        "好的",
+        "好呀",
+        "好吧",
+        "好滴",
+        "行",
+        "行吧",
+        "可以",
+        "嗯",
+        "嗯嗯",
+        "继续",
+        "继续吧",
+        "继续做",
+        "没问题",
+        "收到",
+        "明白",
+        "了解",
+        "谢谢",
+        "谢了",
+        "辛苦了",
+        "ok",
+        "okay",
+        "yes",
+        "yep",
+        "yeah",
+        "go",
+        "goon",
+        "continue",
+        "proceed",
+        "soundsgood",
+        "gotit",
+        "thanks",
+        "thankyou",
+        "lgtm",
+    ];
+    if EXACT.contains(&normalized.as_str()) {
+        return true;
+    }
+    // Short continuation forms such as "好的，继续" / "可以，按这个来".
+    const PREFIXES: &[&str] = &["好的", "好", "行", "可以", "嗯"];
+    const CONTINUATIONS: &[&str] = &[
+        "继续",
+        "开始",
+        "来吧",
+        "按这个来",
+        "按这个做",
+        "按你说的",
+        "就这个",
+        "就这样",
+        "执行吧",
+        "做吧",
+        "go",
+        "continue",
+        "proceed",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        normalized
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && CONTINUATIONS.contains(&rest))
+    })
+}
+
 /// One structural human request. Codex may split it across consecutive rows.
 #[derive(Debug)]
 pub(crate) struct RequestGroup {
@@ -347,6 +435,21 @@ pub(crate) struct RequestGroups {
 }
 
 impl RequestGroups {
+    /// Attach an acknowledgment row to the most recent request without
+    /// opening a new task group or changing its task text.
+    fn continue_previous(&mut self, seq: usize) -> bool {
+        let Some(previous) = self.groups.len().checked_sub(1) else {
+            return false;
+        };
+        self.groups[previous].seqs.push(seq);
+        self.pending = Some(previous);
+        self.prose_groups.insert(seq, previous);
+        self.note_row(seq, previous);
+        self.last_result = None;
+        self.last_seq = Some(seq);
+        true
+    }
+
     fn note_row(&mut self, seq: usize, group: usize) {
         let groups = self.row_groups.entry(seq).or_default();
         if !groups.contains(&group) {
@@ -428,6 +531,11 @@ pub(crate) fn request_groups(raw: &str) -> RequestGroups {
             continue;
         }
         if let Some(text) = event_prompts.get(&seq) {
+            // A bare "好"/"继续" continues the previous request rather than
+            // opening a one-word task of its own.
+            if is_acknowledgment(text) && out.continue_previous(seq) {
+                continue;
+            }
             // `item_completed` is one event per composer message, not the
             // split-row representation Codex used to write. Open a fresh
             // request group so two consecutive prompts cannot be merged into
@@ -482,6 +590,9 @@ pub(crate) fn request_groups(raw: &str) -> RequestGroups {
             continue;
         }
         if let Some(text) = normalize_user_row(&value) {
+            if is_acknowledgment(&text) && out.continue_previous(seq) {
+                continue;
+            }
             let format = if codex.is_some() {
                 "codex_rollout"
             } else {
@@ -1125,6 +1236,41 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    #[test]
+    fn acknowledgment_is_not_a_new_task() {
+        for text in ["好", "好的，继续。", "OK", "继续", "可以，按这个来"] {
+            assert!(is_acknowledgment(text), "{text}");
+        }
+        for text in [
+            "好，修这个问题，然后提交 PR",
+            "修复登录页报错",
+            "好，按照你的建议把跟 exam-helper 的问题都修复了。",
+        ] {
+            assert!(!is_acknowledgment(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn acknowledgment_prompt_continues_previous_request_group() {
+        let work = |call: &str| {
+            serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":call}})
+                .to_string()
+        };
+        let raw = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            event_task_started("t1", "composer"),
+            event_user_message("t1", "修复登录页的报错"),
+            work("c1"),
+            event_task_started("t2", "composer"),
+            event_user_message("t2", "好"),
+            work("c2"),
+        );
+        let groups = request_groups(&raw);
+        assert_eq!(groups.groups.len(), 1, "ack must not open a second task");
+        assert_eq!(groups.groups[0].texts, vec!["修复登录页的报错".to_string()]);
+        assert_eq!(groups.groups[0].seqs.len(), 2);
     }
 
     #[test]

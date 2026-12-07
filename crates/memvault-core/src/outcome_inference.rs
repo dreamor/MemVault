@@ -1673,6 +1673,31 @@ mod tests {
         assert_eq!(inferred.outcome_provenance, ev.outcome_provenance);
     }
 
+    #[test]
+    fn trailing_ack_inherits_parent_task_and_counts_one_request() {
+        let work = |call: &str| {
+            serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":call}})
+                .to_string()
+        };
+        let raw = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t1","turn_attribution":{"turn_id":"t1","turn_trigger":"composer"}}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","content":[{"type":"text","text":"修复登录页的报错"}]}}}),
+            work("c1"),
+            serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t2","turn_attribution":{"turn_id":"t2","turn_trigger":"composer"}}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t2","item":{"type":"UserMessage","content":[{"type":"text","text":"好"}]}}}),
+            work("c2"),
+        );
+        let evidence = evidence_from_transcript(&raw);
+        assert_eq!(evidence.task.as_deref(), Some("修复登录页的报错"));
+        let provenance = evidence.outcome_provenance.expect("provenance");
+        assert_eq!(
+            provenance.task_seq_group.len(),
+            2,
+            "the ack row belongs to the parent request"
+        );
+    }
+
     #[tokio::test]
     async fn llm_success_without_substance_is_not_an_episode() {
         // Multiple successful tools do not make a routine command reusable.
