@@ -510,7 +510,7 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 | **DeepSeek Harness (dsh)** | 仓库自带 Cordis 插件 [`dsh-plugin/`](dsh-plugin/)——见 [docs/INSTALL.md §2.5](docs/INSTALL.md#25-deepseek-harness-dsh) | ✅ system prompt | ✅ 每轮结束 |
 | **Gemini CLI / Antigravity** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ 规则文件 + 工具 | ❌ |
 | **Codex CLI** | `codex plugin marketplace add dreamor/memvault`,然后在插件浏览器安装 `memvault@memvault`——复用同一个 [`plugins/memvault/`](plugins/memvault/) 打包;手动兜底见 [integrations/codex/](integrations/codex/) | ✅ SessionStart hook（需在 `/hooks` 里信任一次） | ✅ 自带 Stop hook,需在 `/hooks` 信任;`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
-| **千问办公 (QwenWork)** | `sh integrations/qwenwork/install.sh`(装宿主级 hook——插件打包不适用),再把 [`integrations/mcp-clients/qwenwork.json`](integrations/mcp-clients/qwenwork.json) 粘贴到 连接器 → 自定义 MCP | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
+| **千问办公 (QwenWork)** | 原生插件:`cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault`,在 设置 → 专家套件 里打开 `memvault` 连接器,再跑 `sh integrations/qwenwork/install.sh` 装生命周期 hook(opencode 引擎走宿主级,qwencode 引擎走插件自带 hook)——见 [integrations/qwenwork/](integrations/qwenwork/) | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 | **Qoder** | 把仓库作为 Qoder 插件安装([`.qoder-plugin/`](.qoder-plugin/plugin.json)——MCP server、4 个 skills、4 个 commands),再跑 `sh integrations/qoder/install.sh` 装生命周期 hook(刻意走宿主级:仓库根同时是 Grok Build 的插件根)——见 [integrations/qoder/](integrations/qoder/) | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 
 ⚠️ = 该 host 没有注入型 hook;注入靠自带的 canonical 规则文本驱动(agent 开场调一次 `session_start`)。

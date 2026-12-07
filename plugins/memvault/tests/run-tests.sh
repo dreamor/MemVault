@@ -738,6 +738,112 @@ if repository:
     # MemVault's Stop/SessionEnd hooks for Grok too.
     assert not os.path.exists(os.path.join(root, "hooks", "hooks.json")), \
         "do not add a repo-root hooks/hooks.json: Grok Build shares that plugin root"
+
+    # QwenWork (千问办公) plugin. Its plugin root is
+    # integrations/qwenwork/plugin/, which must be self-contained: QwenWork
+    # resolves every declared skills/commands path inside the plugin root and
+    # rejects `..` and symlinks, so the bundle ships copies rather than
+    # references. Two manifests are required on purpose: plugin management and
+    # ZIP install read .qwenwork-plugin/plugin.json, while the *runtime*
+    # contribution scanner (skills/commands/hooks) only reads .qoder-plugin/ or
+    # .claude-plugin/plugin.json. They must not drift.
+    qw_root = os.path.join(root, "integrations", "qwenwork", "plugin")
+    qw_native = os.path.join(qw_root, ".qwenwork-plugin", "plugin.json")
+    qw_runtime = os.path.join(qw_root, ".claude-plugin", "plugin.json")
+    assert os.path.isfile(qw_native), \
+        "integrations/qwenwork/plugin/.qwenwork-plugin/plugin.json is the QwenWork manifest"
+    assert os.path.isfile(qw_runtime), \
+        "QwenWork's runtime scanner needs .claude-plugin/plugin.json (it ignores .qwenwork-plugin)"
+    qw = load(os.path.join("integrations", "qwenwork", "plugin", ".qwenwork-plugin", "plugin.json"))
+    assert qw == load(os.path.join("integrations", "qwenwork", "plugin", ".claude-plugin", "plugin.json")), \
+        "the two QwenWork manifests must stay identical"
+    assert qw.get("name") == claude["name"], \
+        "QwenWork manifest must share the plugin name"
+    assert qw.get("version") == claude["version"], \
+        "QwenWork manifest must share the version"
+    # MCP is host-owned: QwenWork reads only <plugin-root>/.mcp.json, and a
+    # manifest `mcpServers` entry would make the runtime treat the server as an
+    # excluded host contribution while also being stripped from the staged tree.
+    assert "mcpServers" not in qw, \
+        "QwenWork manifest must not declare mcpServers: the host owns plugin-root .mcp.json"
+    # QwenWork validates declared content paths at install time: a skills entry
+    # must be a directory that itself contains SKILL.md, a commands entry must be
+    # a file. A parent directory (`./skills`) would be rejected.
+    qw_skills = qw.get("skills")
+    assert isinstance(qw_skills, list) and len(qw_skills) == 4, \
+        "QwenWork manifest must declare the 4 bundled skill directories"
+    for rel_path in qw_skills:
+        assert isinstance(rel_path, str) and rel_path.startswith("./"), \
+            "QwenWork skill %r must be a plugin-root-relative ./ path" % rel_path
+        skill_dir = os.path.join(qw_root, rel_path[2:])
+        assert os.path.isdir(skill_dir), \
+            "QwenWork skill %s points at a missing directory" % rel_path
+        assert os.path.isfile(os.path.join(skill_dir, "SKILL.md")), \
+            "QwenWork skill %s is missing SKILL.md (install-time validation rejects it)" % rel_path
+    qw_commands = qw.get("commands")
+    assert isinstance(qw_commands, list) and len(qw_commands) == 4, \
+        "QwenWork manifest must declare the 4 bundled command files"
+    for rel_path in qw_commands:
+        assert isinstance(rel_path, str) and rel_path.startswith("./") and rel_path.endswith(".md"), \
+            "QwenWork command %r must be a plugin-root-relative ./.md path" % rel_path
+        assert os.path.isfile(os.path.join(qw_root, rel_path[2:])), \
+            "QwenWork command %s points at a missing file" % rel_path
+    qw_icon = qw.get("icon")
+    assert isinstance(qw_icon, str) and os.path.isfile(os.path.join(qw_root, qw_icon.lstrip("./"))), \
+        "QwenWork manifest icon points at a missing file: %r" % qw_icon
+
+    # .mcp.json is the only MCP source QwenWork reads, and the host forces cwd
+    # to the plugin root, so a relative command is correct and an absolute path
+    # would break on every machine but the one it was written on.
+    qw_mcp = load(os.path.join("integrations", "qwenwork", "plugin", ".mcp.json"))
+    servers = qw_mcp.get("mcpServers")
+    assert isinstance(servers, dict) and list(servers) == ["memvault"], \
+        "QwenWork .mcp.json must declare exactly the `memvault` server (connector ids are global)"
+    server = servers["memvault"]
+    assert server.get("command") == "./bin/memvault-mcp-launcher", \
+        "QwenWork .mcp.json must launch the plugin-relative wrapper, got %r" % server.get("command")
+    assert server.get("cwd") in (None, ".", "./"), \
+        "QwenWork .mcp.json must not set an absolute cwd: the host forces the plugin root"
+    assert server.get("env", {}).get("MEMVAULT_AGENT_ID") == "qwenwork", \
+        "QwenWork .mcp.json must bind MEMVAULT_AGENT_ID=qwenwork"
+    qw_launcher = os.path.join(qw_root, "bin", "memvault-mcp-launcher")
+    assert os.path.isfile(qw_launcher) and os.access(qw_launcher, os.X_OK), \
+        "QwenWork bin/memvault-mcp-launcher must exist and be executable"
+    # Claude Code reads a plugin-root .mcp.json too: adding one to the shared
+    # bundle would register the same server twice for the hosts that already work.
+    assert not os.path.exists(os.path.join(plugin_dir, ".mcp.json")), \
+        "do not add .mcp.json to plugins/memvault: Claude Code would double-register the server"
+
+    # QwenWork plugin hooks: on the qwencode engine a non-tool event's matcher
+    # must be empty or `.*` (anything else is rejected as an unmappable tool
+    # name), and `args` / `statusMessage` are not portable across the engines'
+    # hook compilers. Keep the file to the portable subset.
+    qw_hooks = load(os.path.join("integrations", "qwenwork", "plugin", "hooks", "hooks.json"))
+    qw_events = qw_hooks.get("hooks")
+    assert isinstance(qw_events, dict) and qw_events, \
+        "QwenWork hooks/hooks.json must contain a `hooks` object"
+    assert set(qw_events) <= {"SessionStart", "Stop", "SessionEnd"}, \
+        "QwenWork plugin hooks must stay lifecycle-only, got %s" % sorted(qw_events)
+    for event, groups in qw_events.items():
+        assert isinstance(groups, list) and groups, \
+            "QwenWork %s must be a non-empty group list" % event
+        for group in groups:
+            assert set(group) <= {"matcher", "sequential", "hooks"}, \
+                "QwenWork %s group has a non-portable field: %s" % (event, sorted(group))
+            assert not group.get("matcher"), \
+                "QwenWork %s must not set a matcher: the qwencode engine maps non-tool matchers to tool names" % event
+            for hook in group.get("hooks", []):
+                assert hook.get("type") == "command", \
+                    "QwenWork %s hook must be type=command" % event
+                for field in ("args", "statusMessage", "async"):
+                    assert field not in hook, \
+                        "QwenWork %s hook must not use %s (rejected by an engine hook compiler)" % (event, field)
+                cmd = hook.get("command", "")
+                assert "${CLAUDE_PLUGIN_ROOT}" in cmd, \
+                    "QwenWork hook command must be anchored on ${CLAUDE_PLUGIN_ROOT}: %r" % cmd
+                script = cmd.split("/")[-1].rstrip('"')
+                assert os.path.isfile(os.path.join(qw_root, "hooks", script)), \
+                    "QwenWork hook command points at a missing script: %s" % script
 print("ok - manifests parse and stay consistent")
 PYEOF
 rc=$?
