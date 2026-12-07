@@ -7,6 +7,12 @@ description: Search the user's shared MemVault memory store. Use when the user r
 
 Find what the user (and their other agents) already know.
 
+**Identity.** Pass `agent_id` on every MemVault tool call — your host's id
+(`claude-code`, `codex`, `qwenwork`, …). `MEMVAULT_AGENT_ID` in the MCP server
+environment only binds credentials; it does not change a tool call's default,
+which is `unknown`, and an unregistered id falls back to the `default` profile
+whose namespace filter is global-only.
+
 1. Search with the MemVault `search_memory` tool (`query`, `mode`: `hybrid` is
    the default; use `keyword` for exact phrases, `semantic` for paraphrases),
    or the CLI equivalent `memvault-cli search --query "..."`.

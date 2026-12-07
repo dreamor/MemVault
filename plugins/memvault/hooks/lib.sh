@@ -34,23 +34,34 @@ mv_last_line() {
     awk 'NF { last = $0 } END { if (last != "") print last }' "$1" 2>/dev/null
 }
 
-# Host-appropriate default agent identity. Claude Code and Codex load the same
-# hooks.json and Codex offers no per-hook env we could set from that shared
-# manifest, so the script names the host itself. Two signals, in order:
+# Host-appropriate default agent identity. Claude Code, Codex and QwenWork all
+# run the same hook scripts and none of them offers a per-hook env we could set
+# from a shared manifest, so the script names the host itself. Signals, in
+# order:
 #
-# 1. Codex exports CODEX_* into the hook process environment on the CLI.
-# 2. The hook payload, passed as $1 by callers (`mv_agent_id "$payload"`).
-#    Codex Desktop does NOT export CODEX_* into hook subprocesses, so the
-#    environment alone labelled every Codex session `claude-code` — wrong
-#    memory/episode attribution, an `extract-cli:claude-code` watermark shared
-#    with real Claude Code sessions, and Codex-scoped injection rules never
-#    applying to Codex's own sessions.
+# 1. QwenWork exports its own product env into every host hook it spawns
+#    (`QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn`, `QWENWORK_*`). Checked first
+#    because a QwenWork payload also carries `model` + `permission_mode`, which
+#    is the Codex signal below — without this precedence every QwenWork session
+#    would be filed as `codex`.
+# 2. Codex exports CODEX_* into the hook process environment on the CLI.
+# 3. The hook payload, passed as $1 by callers (`mv_agent_id "$payload"`).
+#    Codex Desktop and QwenWork do NOT export their host env into every hook
+#    subprocess, so the payload is the fallback signal there.
 #
 # Override with MEMVAULT_AGENT_ID when detection is wrong (e.g. an exotic
 # launcher) — and make sure the id has an entry in ~/.memvault/agents.yaml,
 # otherwise it falls back to `default`, whose namespace_filter is global-only
 # and drops project memory.
 mv_default_agent_id() {
+    if mv_env_is_qwenwork; then
+        printf 'qwenwork\n'
+        return 0
+    fi
+    if [ -n "${1:-}" ] && mv_payload_is_qwenwork "$1"; then
+        printf 'qwenwork\n'
+        return 0
+    fi
     if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_HOME:-}${CODEX_VERSION:-}" ]; then
         printf 'codex\n'
         return 0
@@ -60,6 +71,32 @@ mv_default_agent_id() {
         return 0
     fi
     printf 'claude-code\n'
+}
+
+# True when the hook process environment belongs to QwenWork (千问办公).
+#
+# QwenWork spawns host-level hooks from its own process and passes its product
+# env through, so `QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn` is the decisive
+# signal; the `QWENWORK_*` variables are the same product's own namespace and
+# are checked as a second opinion. Qoder (the international product) does not
+# set the product to `qwenworkcn`, so it stays on its own id.
+mv_env_is_qwenwork() {
+    [ "${QODER_WORK_INTEGRATION_PRODUCT:-}" = "qwenworkcn" ] && return 0
+    [ -n "${QWENWORK_BASE_URL:-}${QWENWORK_RESOURCES_BIN:-}" ] && return 0
+    return 1
+}
+
+# True when the hook payload captured in $1 was written by QwenWork.
+#
+# QwenWork writes its own hook transcript under
+# `<config>/.qwenworkcn/logs/hooks/<hash>.jsonl` and points `transcript_path`
+# at it, which no other supported host does. Deliberately anchored on that
+# directory: a bare `/.qwenworkcn/` would also match a session whose `cwd`
+# merely lives under the QwenWork config directory.
+mv_payload_is_qwenwork() {
+    [ -f "$1" ] || return 1
+    grep -qF '/.qwenworkcn/logs/hooks/' "$1" 2>/dev/null && return 0
+    return 1
 }
 
 # True when the hook payload captured in $1 was written by Codex.
@@ -79,13 +116,17 @@ mv_default_agent_id() {
 #   identifies SessionStart, whose payload carries no turn_id.
 #
 # A Claude Code transcript path outranks all of it, so a Codex-shaped token
-# quoted inside a prompt or an assistant message cannot flip the verdict. The
-# key patterns are anchored on the delimiter that precedes a real JSON key
+# quoted inside a prompt or an assistant message cannot flip the verdict. A
+# QwenWork transcript path outranks it for the same reason — and is required,
+# because QwenWork's envelope carries `model` + `permission_mode` too and would
+# otherwise be read as Codex.
+# The key patterns are anchored on the delimiter that precedes a real JSON key
 # (`{`, `,` or whitespace), so an escaped \"turn_id\" inside a string value
 # does not match one either.
 mv_payload_is_codex() {
     [ -f "$1" ] || return 1
     grep -qF '/.claude/projects/' "$1" 2>/dev/null && return 1
+    grep -qF '/.qwenworkcn/logs/hooks/' "$1" 2>/dev/null && return 1
     grep -Eq '(^|[,{[:space:]])"turn_id"[[:space:]]*:' "$1" 2>/dev/null && return 0
     grep -Eq 'sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-' "$1" 2>/dev/null && return 0
     if grep -Eq '(^|[,{[:space:]])"model"[[:space:]]*:' "$1" 2>/dev/null &&

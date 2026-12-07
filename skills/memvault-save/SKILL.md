@@ -7,6 +7,10 @@ description: Write a durable learning (explicit user preference, correction, pro
 
 Make this session's learnings available to every future session.
 
+**Identity.** Pass `agent_id` on `save_memory` (or `--agent-id` on the CLI) —
+your host's id (`claude-code`, `codex`, `qwenwork`, …). Without it the memory is
+stamped `unknown`, which no `agents.yaml` entry matches.
+
 1. Save with the MemVault `save_memory` tool, or `memvault-cli save --content "..."
    --priority ... --type ...` on the CLI.
 2. Choose deliberately:

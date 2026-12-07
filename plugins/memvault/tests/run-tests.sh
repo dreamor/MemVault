@@ -63,6 +63,15 @@ chmod +x "$TMP/stub-cli"
 export STUB_VERSION="$PLUGIN_VERSION"
 export MEMVAULT_BIN="$TMP/stub-cli"
 
+# Host product env must not leak into the suite: QwenWork exports
+# QODER_WORK_INTEGRATION_PRODUCT / QWENWORK_* into every process it spawns, so
+# running these tests from inside QwenWork would otherwise label every host
+# `qwenwork` and make the payload-detection cases below meaningless. The
+# qwenwork cases set the signal explicitly.
+unset QODER_WORK_INTEGRATION_PRODUCT QODER_WORK_INTEGRATION_MODE \
+    QWENWORK_BASE_URL QWENWORK_RESOURCES_BIN QWENWORK_TOKEN \
+    QWENWORK_DISABLE_PERSONAL_BYOK QWENWORK_TLS_EXTRA_CA_REQUIRED
+
 # Isolated environment for "nothing available" scenarios: a minimal PATH with
 # the shell utilities the hooks need and a curl stub that always fails, so the
 # REST backend counts as unreachable no matter what runs on the test machine.
@@ -321,7 +330,35 @@ codex-stop.json codex
 codex-session-start.json codex
 claude-code-stop.json claude-code
 claude-code-prompt.json claude-code
+qwenwork-stop.json qwenwork
+qwenwork-session-start.json qwenwork
 CASES
+
+# 13b. QwenWork's envelope carries `model` + `permission_mode`, which is the
+#      Codex signal — so a QwenWork payload must still resolve to `qwenwork`
+#      and never to `codex`.
+: >"$STUB_CALLS"
+if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
+    MEMVAULT_AGENT_ID= MEMVAULT_HOOK_EXTRACT=1 \
+    sh "$HOOKS/session-extract.sh" <"$FIXTURES/qwenwork-stop.json" >/dev/null 2>&1 &&
+    grep -q -- '--agent-id qwenwork' "$STUB_CALLS" &&
+    ! grep -q -- '--agent-id codex' "$STUB_CALLS"; then
+    ok "qwenwork payload is never mistaken for codex"
+else
+    fail "qwenwork payload is never mistaken for codex"
+fi
+
+# 13c. QwenWork exports its product env into host hooks, which outranks the
+#      payload — the same precedence Codex's CODEX_* has.
+: >"$STUB_CALLS"
+if env QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn \
+    MEMVAULT_AGENT_ID= MEMVAULT_HOOK_EXTRACT=1 \
+    sh "$HOOKS/session-extract.sh" <"$FIXTURES/claude-code-stop.json" >/dev/null 2>&1 &&
+    grep -q -- '--agent-id qwenwork' "$STUB_CALLS"; then
+    ok "qwenwork host env selects the qwenwork agent id"
+else
+    fail "qwenwork host env selects the qwenwork agent id"
+fi
 
 # 14. SessionStart takes the same signal, so recall is scoped with the host's
 #     own agent id instead of always Claude Code's.
@@ -333,6 +370,18 @@ if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
     ok "codex SessionStart payload scopes recall with the codex agent id"
 else
     fail "codex SessionStart payload scopes recall with the codex agent id"
+fi
+
+# 14a. Same for QwenWork: recall must be scoped with `qwenwork`, otherwise the
+#      session falls back to `default` and project memory is dropped.
+: >"$STUB_CALLS"
+if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
+    MEMVAULT_AGENT_ID= sh "$HOOKS/session-start.sh" <"$FIXTURES/qwenwork-session-start.json" \
+    >"$TMP/out" 2>/dev/null &&
+    grep -q -- 'session-start --agent-id qwenwork' "$STUB_CALLS"; then
+    ok "qwenwork SessionStart payload scopes recall with the qwenwork agent id"
+else
+    fail "qwenwork SessionStart payload scopes recall with the qwenwork agent id"
 fi
 
 # 14b. A Codex session with a CLI newer than the cached plugin queues one
