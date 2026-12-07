@@ -338,6 +338,10 @@ jobs:
                       "plugins/memvault/mcp.qoder.json",
                       "plugins/memvault/hooks/hooks.json",
                       ".qoder-plugin/plugin.json",
+                      "integrations/qwenwork/plugin/.qwenwork-plugin/plugin.json",
+                      "integrations/qwenwork/plugin/.claude-plugin/plugin.json",
+                      "integrations/qwenwork/plugin/.mcp.json",
+                      "integrations/qwenwork/plugin/hooks/hooks.json",
                       "gemini-extension.json",
                       "plugin.json"):
               json.load(open(rel, encoding="utf-8"))
