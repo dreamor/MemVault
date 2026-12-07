@@ -69,4 +69,57 @@ for copy in commands/memvault-review.toml \
     fi
 done
 
+# QwenWork plugin: the generated trees must be byte-identical to the canonical
+# bundle, because the plugin root cannot reach outside itself.
+QW="$ROOT/integrations/qwenwork/plugin"
+if [ -d "$QW" ]; then
+    for pair in "plugins/memvault/skills:$QW/skills" \
+        "plugins/memvault/commands:$QW/commands" \
+        "plugins/memvault/bin:$QW/bin"; do
+        src="$ROOT/${pair%%:*}"
+        dst="${pair#*:}"
+        if diff -rq -x .DS_Store "$src" "$dst" >/dev/null 2>&1; then
+            echo "ok - ${dst#"$ROOT/"} in sync"
+        else
+            echo "out of sync: ${dst#"$ROOT/"} (run scripts/gen-rule-copies.sh)"
+            status=1
+        fi
+    done
+
+    # hooks/ mixes copies (*.sh) with one hand-written hooks.json, so compare
+    # the scripts one by one and fail on any extra script.
+    for script in "$ROOT"/plugins/memvault/hooks/*.sh; do
+        name=$(basename "$script")
+        if cmp -s "$script" "$QW/hooks/$name"; then
+            echo "ok - integrations/qwenwork/plugin/hooks/$name in sync"
+        else
+            echo "out of sync: integrations/qwenwork/plugin/hooks/$name (run scripts/gen-rule-copies.sh)"
+            status=1
+        fi
+    done
+    for script in "$QW"/hooks/*.sh; do
+        name=$(basename "$script")
+        if [ ! -f "$ROOT/plugins/memvault/hooks/$name" ]; then
+            echo "stray hook script in QwenWork plugin: $name"
+            status=1
+        fi
+    done
+
+    # The two manifests are read by different host layers; drift between them
+    # would make plugin management and the runtime disagree about skills.
+    if cmp -s "$QW/.qwenwork-plugin/plugin.json" "$QW/.claude-plugin/plugin.json"; then
+        echo "ok - QwenWork manifests identical"
+    else
+        echo "out of sync: .qwenwork-plugin/plugin.json vs .claude-plugin/plugin.json (run scripts/gen-rule-copies.sh)"
+        status=1
+    fi
+
+    if cmp -s "$ROOT/plugins/memvault/assets/memvault-logo.png" "$QW/assets/memvault-logo.png"; then
+        echo "ok - integrations/qwenwork/plugin/assets/memvault-logo.png in sync"
+    else
+        echo "out of sync: integrations/qwenwork/plugin/assets/memvault-logo.png (run scripts/gen-rule-copies.sh)"
+        status=1
+    fi
+fi
+
 exit "$status"

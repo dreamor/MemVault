@@ -10,9 +10,10 @@
 #   2. merges one idempotent hook group per event into the settings file,
 #      leaving every other hook untouched (a .bak copy is written first).
 #
-# The MCP server is NOT installed here: QwenWork refuses to let an agent
-# register a stdio MCP server, so the connector has to be pasted by hand. The
-# script prints the snippet to paste (连接器 → 自定义 MCP).
+# The MCP server is NOT installed here: it ships in the native plugin
+# (integrations/qwenwork/plugin/.mcp.json) and needs a connector toggle in the
+# UI, and QwenWork refuses to let an agent register a stdio MCP server. The
+# script prints both the plugin install step and the manual fallback snippet.
 #
 # Usage:
 #   sh integrations/qwenwork/install.sh [path-to-plugins/memvault/hooks]
@@ -134,9 +135,19 @@ PY
 
 cat <<'SNIPPET'
 
-[memvault] Last step — register the MCP server by hand.
-QwenWork does not let an agent add a stdio MCP server, so paste this under
-连接器 → 自定义 MCP (or use integrations/mcp-clients/qwenwork.json):
+[memvault] Host hooks are in place. They cover the lifecycle on the opencode
+engine; the qwencode engine takes lifecycle hooks from the plugin instead.
+
+Next: install the plugin, which carries the MCP server, the 4 skills and the
+4 commands.
+
+  cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault
+
+Then switch the `memvault` connector on in 设置 → 专家套件 → MemVault → 连接器
+(there is no agent-reachable API for that toggle) and start a new session.
+
+Without the plugin, register the MCP server by hand under 连接器 → 自定义 MCP
+(or use integrations/mcp-clients/qwenwork.json):
 
 {
   "mcpServers": {
@@ -148,6 +159,6 @@ QwenWork does not let an agent add a stdio MCP server, so paste this under
   }
 }
 
-Then start a new QwenWork session. Extraction and outcome inference stay off
-until you opt in with MEMVAULT_HOOK_EXTRACT=1 / MEMVAULT_HOOK_OUTCOME=1.
+Extraction and outcome inference stay off until you opt in with
+MEMVAULT_HOOK_EXTRACT=1 / MEMVAULT_HOOK_OUTCOME=1.
 SNIPPET
