@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.19] - 2026-12-07
+
 ### Added
 
 - QwenWork (千问办公) host support: `integrations/qwenwork/install.sh` merges
@@ -4149,7 +4151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `memvault-mcp` MCP server (stdio, 8 tools + 2 resources), `memvault-cli` (11 subcommands), web dashboard, VS Code extension and Obsidian plugin.
   - Hybrid retrieval (keyword + vector via RRF), per-agent registry with namespace/tag filtering, MUST/REF injection formats, dedup/decay/archive pipeline, and multi-agent shared storage (SQLite + LanceDB).
 
-[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.18...HEAD
+[Unreleased]: https://github.com/dreamor/memvault/compare/v0.7.19...HEAD
+[0.7.19]: https://github.com/dreamor/memvault/compare/v0.7.18...v0.7.19
 [0.7.18]: https://github.com/dreamor/memvault/compare/v0.7.17...v0.7.18
 [0.7.17]: https://github.com/dreamor/memvault/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/dreamor/memvault/compare/v0.7.15...v0.7.16
