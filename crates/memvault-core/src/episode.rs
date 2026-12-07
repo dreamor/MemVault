@@ -1269,6 +1269,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn continuation_group_is_the_same_episode() {
+        // A trailing "好" is merged into the parent request, so the later Stop
+        // sees a superset seq group. It must not append a second episode whose
+        // task text is just "好".
+        let store = SqliteStore::in_memory().unwrap();
+        let provenance = crate::models::OutcomeProvenance {
+            task_seq_group: vec![31167],
+            ..Default::default()
+        };
+        let mut first = input("clean up the review queue", OutcomeStatus::Partial);
+        first.outcome_provenance = Some(provenance.clone());
+        let a = record_outcome(&store, first, None).await.unwrap();
+        assert!(a.duplicate_of.is_none());
+
+        let mut continuation = input("clean up the review queue", OutcomeStatus::Success);
+        continuation.outcome_provenance = Some(crate::models::OutcomeProvenance {
+            task_seq_group: vec![31167, 31180],
+            ..provenance
+        });
+        let b = record_outcome(&store, continuation, None).await.unwrap();
+        assert_eq!(b.duplicate_of.as_deref(), Some(a.memory.id.as_str()));
+        assert_eq!(
+            store
+                .list_episodes(EpisodeFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn test_same_session_different_cause_still_records() {
         // Normalization must not over-merge: a genuinely different cause in the
         // same session for the same task is still a different outcome.
