@@ -118,6 +118,16 @@ agents:
       namespace_filter: ["global", "project:*"]
       exclude_types: []
 
+  - id: qwenwork
+    agent_type: general-assistant
+    description: "QwenWork (千问办公) — office agent host; hooks are host-level, MCP is a custom connector"
+    inject_rules:
+      max_memories: 8
+      token_budget: 1500
+      priority_order: ["MUST", "REFERENCE"]
+      namespace_filter: ["global", "project:*"]
+      exclude_types: []
+
   - id: vscode
     agent_type: coding-assistant
     description: "VS Code Copilot Chat (via MCP)"

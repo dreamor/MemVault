@@ -8,6 +8,10 @@ description: Regenerate agent-native rule files (CLAUDE.md, AGENTS.md, .github/c
 Some hosts have no hooks and no MCP; for those, MemVault projects selected
 memories into the rule files those agents already read.
 
+**Identity.** `memvault-cli sync` takes no `--agent-id`; export
+`MEMVAULT_AGENT_ID=<your host id>` (`claude-code`, `codex`, `qwenwork`, …) so the
+generated files are scoped to your host's rules instead of `default`.
+
 1. Run `memvault-cli sync` (add `--dir <dir>` to target a project directory).
    Use `--watch` to keep the files fresh during long sessions.
 2. Show the user which files changed and what was included (MUST items lead,

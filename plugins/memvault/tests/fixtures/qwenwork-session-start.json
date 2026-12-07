@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "SessionStart",
+  "session_id": "synthetic-qwenwork-session",
+  "transcript_path": "/tmp/example/.qwenworkcn/logs/hooks/synthetic.jsonl",
+  "cwd": "/tmp/example/demo",
+  "permission_mode": "default",
+  "model": "example-model",
+  "source": "startup"
+}

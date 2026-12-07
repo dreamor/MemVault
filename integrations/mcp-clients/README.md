@@ -14,6 +14,7 @@ one memory store). Merge the object at the path below:
 | JetBrains AI Assistant | `jetbrains.json` | Settings ▸ Tools ▸ AI Assistant ▸ MCP | Junie: `.junie/guidelines.md` ← snippet |
 | VS Code (Copilot Chat) | `vscode.json` | `.vscode/mcp.json` | `.github/copilot-instructions.md` ← snippet |
 | Claude Desktop | `claude-desktop.json` | `claude_desktop_config.json` (absolute path recommended) | — |
+| QwenWork (千问办公) | `qwenwork.json` | 连接器 → 自定义 MCP (an agent cannot register it) | host hooks: [`integrations/qwenwork/`](../qwenwork/) |
 
 Snippets are strict JSON (no comments) so CI lints them as-is; the target
 paths live in this table. Each snippet registers the same stdio server with

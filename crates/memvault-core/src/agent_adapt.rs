@@ -170,6 +170,32 @@ pub fn builtin_fingerprints() -> Vec<AgentFingerprint> {
             },
         },
         AgentFingerprint {
+            // QwenWork (千问办公) is a separate product from Qoder: its ids never
+            // contain "qoder", and it ships its own agent id from the host hooks
+            // (plugins/memvault/hooks/lib.sh) and from integrations/qwenwork.
+            id_patterns: vec![
+                "qwenwork".into(),
+                "qwen-work".into(),
+                "qwen_work".into(),
+                "qwenworkcn".into(),
+            ],
+            client_info_patterns: vec!["QwenWork".into(), "qwenwork".into()],
+            profile: AgentProfile {
+                id: "qwenwork".into(),
+                agent_type: "general-assistant".into(),
+                description: "QwenWork (千问办公)".into(),
+                inject_rules: InjectRules {
+                    max_memories: 8,
+                    token_budget: 1500,
+                    priority_order: vec![Priority::Must, Priority::Reference],
+                    namespace_filter: vec!["global".into(), "project:*".into()],
+                    exclude_types: vec![],
+                },
+                api_key: None,
+                inject_channel: None,
+            },
+        },
+        AgentFingerprint {
             id_patterns: vec!["chatgpt".into(), "openai".into()],
             client_info_patterns: vec!["ChatGPT".into(), "OpenAI".into()],
             profile: AgentProfile {
@@ -633,6 +659,30 @@ mod tests {
         let profile = identify_agent("qoder-ide", None);
         assert!(profile.is_some());
         assert_eq!(profile.unwrap().id, "qoder");
+    }
+
+    #[test]
+    fn test_identify_qwenwork() {
+        for id in ["qwenwork", "qwenworkcn", "qwen-work", "qwen_work"] {
+            let profile = identify_agent(id, None);
+            assert!(profile.is_some(), "{id} should resolve");
+            assert_eq!(profile.unwrap().id, "qwenwork");
+        }
+    }
+
+    #[test]
+    fn test_identify_qwenwork_from_client_info() {
+        let profile = identify_agent("unknown-agent", Some("QwenWork Desktop"));
+        assert!(profile.is_some());
+        assert_eq!(profile.unwrap().id, "qwenwork");
+    }
+
+    /// QwenWork is a different product from Qoder: neither id may shadow the
+    /// other, so a Qoder session never inherits QwenWork's rules and vice versa.
+    #[test]
+    fn test_qwenwork_and_qoder_do_not_shadow_each_other() {
+        assert_eq!(identify_agent("qoder", None).unwrap().id, "qoder");
+        assert_eq!(identify_agent("qwenwork", None).unwrap().id, "qwenwork");
     }
 
     #[test]

@@ -790,7 +790,23 @@ pub(crate) fn source_hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-const HOST_CONTEXT_TAGS: [(&str, &str); 4] = [
+/// Host-injected envelopes that arrive with `role: "user"` but carry host
+/// plumbing rather than a human request. Only complete, line-anchored spans are
+/// removed (see [`normalize_user_text`]); an unclosed or quoted lookalike stays.
+///
+/// Grouped by emitting host so a new host's envelopes are added next to the
+/// ones they were observed with, instead of silently falling through as prose.
+/// Measured on real transcripts: Codex's own envelopes account for ~66% of user
+/// prose bytes, QwenWork's for ~77%, Claude Code's for ~9% — an unstripped
+/// envelope both pollutes extraction and eats the byte cap in
+/// [`DEFAULT_MAX_BYTES`].
+///
+/// Deliberately NOT listed: Claude Code's `<command-name>` / `<command-message>`
+/// / `<command-args>` / `<local-command-stdout>` envelopes. Their bodies are
+/// the user's own slash-command arguments and command output, so removing them
+/// would delete human input rather than host scaffolding.
+const HOST_CONTEXT_TAGS: &[(&str, &str)] = &[
+    // Codex
     ("<environment_context>", "</environment_context>"),
     ("<app-context>", "</app-context>"),
     (
@@ -800,6 +816,20 @@ const HOST_CONTEXT_TAGS: [(&str, &str); 4] = [
     // Scheduled-heartbeat automation turn. It arrives with `role: "user"` but
     // carries the scheduler's saved instructions, not a human request.
     ("<heartbeat>", "</heartbeat>"),
+    // QwenWork (千问办公). `<context_checkpoint>` is the largest by far: it is a
+    // replay of the previous session's conversation, so leaving it in feeds the
+    // extractor its own prior transcript as if a human had typed it.
+    ("<workspace_context>", "</workspace_context>"),
+    ("<system_reminder>", "</system_reminder>"),
+    ("<system-reminder>", "</system-reminder>"),
+    ("<context_checkpoint>", "</context_checkpoint>"),
+    ("<user-selected-text>", "</user-selected-text>"),
+    // Claude Code host reminders (no user-authored body).
+    (
+        "<context_window_protection>",
+        "</context_window_protection>",
+    ),
+    ("<tool-reminder>", "</tool-reminder>"),
 ];
 
 /// The end line of a leading Codex instruction preamble. Codex has emitted
@@ -1214,6 +1244,12 @@ mod tests {
         serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}).to_string()
     }
 
+    /// A Claude-Code-shaped user row — the shape QwenWork also writes, with
+    /// prose in a plain string `content` rather than typed blocks.
+    fn claude_user(text: &str) -> String {
+        serde_json::json!({"type":"user","message":{"role":"user","content":text}}).to_string()
+    }
+
     fn event_task_started(turn_id: &str, trigger: &str) -> String {
         serde_json::json!({
             "type":"event_msg",
@@ -1438,6 +1474,50 @@ mod tests {
             parse_turns(&codex_user(explanatory)).turns[0].segments[0],
             explanatory
         );
+    }
+
+    #[test]
+    fn qwenwork_host_envelopes_are_stripped_and_the_prompt_survives() {
+        let text = "<workspace_context>\n- Workspace mode: general\n</workspace_context>\n\
+<system-reminder>\nProject instructions follow.\n</system-reminder>\n\
+<context_checkpoint>\nUser: earlier request\nAssistant: earlier answer\n</context_checkpoint>\n\
+已经开了个新会话，发了测试";
+        let parsed = parse_turns(&claude_user(text));
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].segments[0], "已经开了个新会话，发了测试");
+    }
+
+    #[test]
+    fn qwenwork_context_checkpoint_alone_is_never_a_task() {
+        // A session-rebuild turn carries no human request at all: the whole row
+        // is host plumbing, so it must not become a task or an episode seed.
+        let text = "<workspace_context>\n- Workspace mode: general\n</workspace_context>\n\
+<context_checkpoint>\nUser: earlier request\nAssistant: earlier answer\n</context_checkpoint>";
+        let parsed = parse_turns(&claude_user(text));
+        assert!(parsed.recognized, "the row shape is still recognized");
+        assert!(parsed.turns.is_empty(), "no human turn may be produced");
+        assert!(is_host_context_only(text));
+        assert!(internal_contamination(text).is_some());
+    }
+
+    #[test]
+    fn claude_code_host_reminders_are_stripped() {
+        let text = "<context_window_protection>\nThe context window is nearly full.\n\
+</context_window_protection>\n<tool-reminder>\nPrefer dedicated tools.\n</tool-reminder>\n\
+Explain the failing test";
+        assert_eq!(
+            parse_turns(&claude_user(text)).turns[0].segments[0],
+            "Explain the failing test"
+        );
+    }
+
+    #[test]
+    fn claude_code_command_envelopes_keep_the_user_arguments() {
+        // Deliberately not host context: the body is what the user typed after
+        // the slash command, so stripping it would delete human input.
+        let text = "<command-message>review</command-message>\n\
+<command-name>/review</command-name>\n<command-args>审核这份合同</command-args>";
+        assert_eq!(parse_turns(&claude_user(text)).turns[0].segments[0], text);
     }
 
     #[test]

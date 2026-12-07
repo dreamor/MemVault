@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "synthetic-qwenwork-session",
+  "transcript_path": "/tmp/example/.qwenworkcn/logs/hooks/synthetic.jsonl",
+  "cwd": "/tmp/example/demo",
+  "permission_mode": "default",
+  "model": "example-model",
+  "stop_hook_active": false,
+  "last_assistant_message": "Sorted the sample colors."
+}
