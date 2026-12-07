@@ -144,8 +144,8 @@ brew services start memvault
 ### 1.6 Verify the install
 
 ```bash
-memvault-cli --version    # prints memvault 0.7.17
-memvault-mcp --version    # prints memvault-mcp 0.7.17
+memvault-cli --version    # prints memvault 0.7.18
+memvault-mcp --version    # prints memvault-mcp 0.7.18
 memvault-cli list         # lists saved memories (proves the DB works)
 ```
 
