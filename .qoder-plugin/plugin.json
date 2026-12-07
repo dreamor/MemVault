@@ -1,6 +1,6 @@
 {
   "name": "memvault",
-  "version": "0.7.18",
+  "version": "0.7.19",
   "displayName": "MemVault",
   "description": "Shared memory for AI agents. Rules in .qoder/rules/; the MemVault MCP server, skills and commands come from this manifest; lifecycle hooks are installed by integrations/qoder/install.sh.",
   "descriptionZh": "跨 AI 助手的共享记忆：会话开始自动召回，会话结束抽取到待审队列，并提供本地 MCP 服务。",
