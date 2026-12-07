@@ -34,20 +34,21 @@ mv_last_line() {
     awk 'NF { last = $0 } END { if (last != "") print last }' "$1" 2>/dev/null
 }
 
-# Host-appropriate default agent identity. Claude Code, Codex and QwenWork all
-# run the same hook scripts and none of them offers a per-hook env we could set
-# from a shared manifest, so the script names the host itself. Signals, in
-# order:
+# Host-appropriate default agent identity. Claude Code, Codex, Qoder and
+# QwenWork all run the same hook scripts and none of them offers a per-hook env
+# we could set from a shared manifest, so the script names the host itself.
+# Signals, in order:
 #
 # 1. QwenWork exports its own product env into every host hook it spawns
 #    (`QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn`, `QWENWORK_*`). Checked first
 #    because a QwenWork payload also carries `model` + `permission_mode`, which
 #    is the Codex signal below — without this precedence every QwenWork session
 #    would be filed as `codex`.
-# 2. Codex exports CODEX_* into the hook process environment on the CLI.
-# 3. The hook payload, passed as $1 by callers (`mv_agent_id "$payload"`).
-#    Codex Desktop and QwenWork do NOT export their host env into every hook
-#    subprocess, so the payload is the fallback signal there.
+# 2. The hook payload, passed as $1 by callers (`mv_agent_id "$payload"`).
+#    Qoder is detected here (and only here): see mv_payload_is_qoder.
+# 3. Codex exports CODEX_* into the hook process environment on the CLI.
+# 4. The payload again, for Codex Desktop, which does NOT export CODEX_* into
+#    every hook subprocess.
 #
 # Override with MEMVAULT_AGENT_ID when detection is wrong (e.g. an exotic
 # launcher) — and make sure the id has an entry in ~/.memvault/agents.yaml,
@@ -60,6 +61,10 @@ mv_default_agent_id() {
     fi
     if [ -n "${1:-}" ] && mv_payload_is_qwenwork "$1"; then
         printf 'qwenwork\n'
+        return 0
+    fi
+    if [ -n "${1:-}" ] && mv_payload_is_qoder "$1"; then
+        printf 'qoder\n'
         return 0
     fi
     if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_HOME:-}${CODEX_VERSION:-}" ]; then
@@ -99,6 +104,30 @@ mv_payload_is_qwenwork() {
     return 1
 }
 
+# True when the hook payload captured in $1 was written by Qoder.
+#
+# Payload-only on purpose: Qoder's host hooks are registered in
+# ~/.qoder/settings.json and nothing documents which QODER_* variables reach a
+# hook subprocess, while QwenWork (a different product that shares the QODER_
+# prefix) demonstrably exports QODER_PROJECT_DIR and friends into its own host
+# hooks. Guessing at env here would risk filing a QwenWork session as `qoder`.
+# The payload carries two Qoder-only signals instead:
+#
+# - A transcript path under `<config>/.qoder/projects/<slug>/<uuid>.jsonl`.
+#   Same shape as Claude Code's `/.claude/projects/`, which is why the path
+#   segment matters: `.qoder/projects/` is Qoder's own directory.
+# - `workspace_dirs`: Qoder adds this array to every hook payload; neither
+#   Claude Code, Codex nor QwenWork sends it.
+#
+# Without this, a Qoder payload that carries `permission_mode` plus a `model`
+# field on some event would be read as Codex, and the rest as `claude-code`.
+mv_payload_is_qoder() {
+    [ -f "$1" ] || return 1
+    grep -qF '/.qoder/projects/' "$1" 2>/dev/null && return 0
+    grep -Eq '(^|[,{[:space:]])"workspace_dirs"[[:space:]]*:' "$1" 2>/dev/null && return 0
+    return 1
+}
+
 # True when the hook payload captured in $1 was written by Codex.
 #
 # Claude Code and Codex send the same envelope (session_id, transcript_path,
@@ -119,7 +148,9 @@ mv_payload_is_qwenwork() {
 # quoted inside a prompt or an assistant message cannot flip the verdict. A
 # QwenWork transcript path outranks it for the same reason — and is required,
 # because QwenWork's envelope carries `model` + `permission_mode` too and would
-# otherwise be read as Codex.
+# otherwise be read as Codex. Qoder's signals outrank it as well: Qoder's
+# envelope carries `permission_mode`, and a `model` field on any of its events
+# would otherwise be enough to file a Qoder session as `codex`.
 # The key patterns are anchored on the delimiter that precedes a real JSON key
 # (`{`, `,` or whitespace), so an escaped \"turn_id\" inside a string value
 # does not match one either.
@@ -127,6 +158,8 @@ mv_payload_is_codex() {
     [ -f "$1" ] || return 1
     grep -qF '/.claude/projects/' "$1" 2>/dev/null && return 1
     grep -qF '/.qwenworkcn/logs/hooks/' "$1" 2>/dev/null && return 1
+    grep -qF '/.qoder/projects/' "$1" 2>/dev/null && return 1
+    grep -Eq '(^|[,{[:space:]])"workspace_dirs"[[:space:]]*:' "$1" 2>/dev/null && return 1
     grep -Eq '(^|[,{[:space:]])"turn_id"[[:space:]]*:' "$1" 2>/dev/null && return 0
     grep -Eq 'sessions/[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-' "$1" 2>/dev/null && return 0
     if grep -Eq '(^|[,{[:space:]])"model"[[:space:]]*:' "$1" 2>/dev/null &&

@@ -23,9 +23,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The four plugin skills now say to pass `agent_id` on MemVault tool calls.
   `MEMVAULT_AGENT_ID` in the MCP server environment binds credentials only; it
   does not change a call's default `agent_id`, which stays `unknown`.
+- Qoder host support: `.qoder-plugin/plugin.json` now declares `skills`,
+  `mcpServers` (`plugins/memvault/mcp.qoder.json`, anchored on
+  `${QODER_PLUGIN_ROOT}` because Qoder's plugin root is the repository root),
+  the four `commands` and a listing `interface`;
+  `integrations/qoder/install.sh` merges SessionStart / Stop / SessionEnd
+  **host** hooks into `~/.qoder/settings.json` (idempotent, backs the file up,
+  leaves other hooks alone) and copies the hook scripts to
+  `~/.memvault/hooks/`; `agents.example.yaml` gains a `qoder` entry. The hooks
+  are host-level because Qoder discovers plugin hooks from
+  `<plugin-root>/hooks/hooks.json` and the repository root is also Grok Build's
+  plugin root — see `integrations/qoder/README.md` for the verified contract.
 
 ### Fixed
 
+- The shipped Qoder hook could never run. `plugins/memvault/hooks/qoder-hooks.json`
+  pointed at `${QODER_PLUGIN_ROOT}/hooks/qoder-prompt.sh`, which resolves to
+  `<repo>/hooks/qoder-prompt.sh` — the script ships in `plugins/memvault/hooks/`,
+  so the command exited 127 with "No such file or directory" and nothing was ever
+  injected. Both that template and `qoder-prompt.sh` are removed in favour of
+  `integrations/qoder/install.sh`, and the manifest self-tests now resolve every
+  path `.qoder-plugin/plugin.json` declares instead of trusting it.
+- Host detection no longer files Qoder sessions as `claude-code` (or as `codex`
+  on any event whose payload carries `model`). Qoder's envelope carries
+  `permission_mode` and a `/.qoder/projects/` transcript path, so
+  `mv_default_agent_id` now recognises a Qoder payload — by transcript path or by
+  the `workspace_dirs` array, which no other supported host sends — and
+  `mv_payload_is_codex` refuses both signals. Detection is payload-only on
+  purpose: QwenWork shares the `QODER_` env prefix and exports `QODER_PROJECT_DIR`
+  into its own host hooks, so an env signal could misfile a QwenWork session.
 - Host detection no longer files QwenWork sessions as `codex`. A QwenWork hook
   payload carries `model` + `permission_mode` — exactly the Codex fingerprint —
   so `mv_default_agent_id` now checks QwenWork's own product env

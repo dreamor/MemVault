@@ -1,6 +1,50 @@
 {
   "name": "memvault",
   "version": "0.7.18",
-  "description": "Shared memory for AI agents. Rules in .qoder/rules/; register the MemVault MCP server from integrations/mcp-clients/; skills under plugins/memvault/skills/.",
-  "author": { "name": "dreamor", "url": "https://github.com/dreamor" }
+  "displayName": "MemVault",
+  "description": "Shared memory for AI agents. Rules in .qoder/rules/; the MemVault MCP server, skills and commands come from this manifest; lifecycle hooks are installed by integrations/qoder/install.sh.",
+  "descriptionZh": "跨 AI 助手的共享记忆：会话开始自动召回，会话结束抽取到待审队列，并提供本地 MCP 服务。",
+  "author": { "name": "dreamor", "url": "https://github.com/dreamor" },
+  "keywords": [
+    "memory",
+    "mcp",
+    "agents",
+    "context"
+  ],
+  "skills": "./plugins/memvault/skills/",
+  "mcpServers": "./plugins/memvault/mcp.qoder.json",
+  "commands": {
+    "memvault-doctor": {
+      "source": "./plugins/memvault/commands/memvault-doctor.md",
+      "description": "Diagnose the MemVault integration and return one fix per failure"
+    },
+    "memvault-review": {
+      "source": "./plugins/memvault/commands/memvault-review.md",
+      "description": "Review pending MemVault memory drafts (approve / edit / reject)"
+    },
+    "memvault-save": {
+      "source": "./plugins/memvault/commands/memvault-save.md",
+      "description": "Save this session's durable learnings into MemVault"
+    },
+    "memvault-sync": {
+      "source": "./plugins/memvault/commands/memvault-sync.md",
+      "description": "Regenerate CLAUDE.md / AGENTS.md memory blocks from the MemVault store"
+    }
+  },
+  "interface": {
+    "displayName": "MemVault",
+    "shortDescription": "Local-first memory that follows you across agents.",
+    "longDescription": "One self-hosted memory for Claude Code, Codex, Cursor and Obsidian: automatic session-start recall, opt-in end-of-session extraction into a review inbox, semantic search, and a local MCP server. Data stays in ~/.memvault/data.db — no account, no cloud.",
+    "developerName": "dreamor",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/dreamor/memvault",
+    "brandColor": "#C6881D",
+    "composerIcon": "./plugins/memvault/assets/memvault-logo.png",
+    "logo": "./plugins/memvault/assets/memvault-logo.png",
+    "logoDark": "./plugins/memvault/assets/memvault-logo.png"
+  }
 }

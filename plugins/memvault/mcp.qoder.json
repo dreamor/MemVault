@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "memvault": {
+      "command": "${QODER_PLUGIN_ROOT}/plugins/memvault/bin/memvault-mcp-launcher",
+      "args": ["--transport", "stdio"]
+    }
+  }
+}

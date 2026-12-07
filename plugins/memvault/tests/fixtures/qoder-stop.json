@@ -1,0 +1,10 @@
+{
+  "session_id": "synthetic-qoder-session",
+  "transcript_path": "/tmp/example/.qoder/projects/demo/synthetic.jsonl",
+  "cwd": "/tmp/example/demo",
+  "hook_event_name": "Stop",
+  "workspace_dirs": [
+    "/tmp/example/demo"
+  ],
+  "permission_mode": "default"
+}

@@ -312,10 +312,10 @@ jobs:
           sh -n plugins/memvault/hooks/lib.sh
           sh -n plugins/memvault/hooks/session-start.sh
           sh -n plugins/memvault/hooks/session-extract.sh
-          sh -n plugins/memvault/hooks/qoder-prompt.sh
           sh -n plugins/memvault/bin/memvault-mcp-launcher
           sh -n plugins/memvault/tests/run-tests.sh
           sh -n integrations/qwenwork/install.sh
+          sh -n integrations/qoder/install.sh
           sh -n scripts/gen-rule-copies.sh
           sh -n scripts/check-rule-parity.sh
       # `e2e-release-check.sh` is a bash script (arrays, `[[`-free but
@@ -335,7 +335,9 @@ jobs:
                       ".agents/plugins/marketplace.json",
                       "plugins/memvault/.claude-plugin/plugin.json",
                       "plugins/memvault/mcp.json",
+                      "plugins/memvault/mcp.qoder.json",
                       "plugins/memvault/hooks/hooks.json",
+                      ".qoder-plugin/plugin.json",
                       "gemini-extension.json",
                       "plugin.json"):
               json.load(open(rel, encoding="utf-8"))
