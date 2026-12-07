@@ -315,6 +315,7 @@ jobs:
           sh -n plugins/memvault/hooks/qoder-prompt.sh
           sh -n plugins/memvault/bin/memvault-mcp-launcher
           sh -n plugins/memvault/tests/run-tests.sh
+          sh -n integrations/qwenwork/install.sh
           sh -n scripts/gen-rule-copies.sh
           sh -n scripts/check-rule-parity.sh
       # `e2e-release-check.sh` is a bash script (arrays, `[[`-free but

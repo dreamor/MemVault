@@ -18,6 +18,25 @@ shares the same memory store — set `MEMVAULT_AGENT_ID` per host.
   `qoder-prompt.sh`). No *other* tier-3 host has an equivalent hook file yet,
   so recall there stays rules-driven until batch 3.
 
+## QwenWork (千问办公)
+
+Full lifecycle support through **host** hooks rather than the plugin bundle —
+QwenWork's plugin loader only wires `PreToolUse`/`PostToolUse` on the opencode
+engine, so the shared `hooks/hooks.json` is ignored there.
+
+- Install: `sh integrations/qwenwork/install.sh` merges SessionStart / Stop /
+  SessionEnd hooks into `~/.qwenworkcn/settings.json` (idempotent, backs the
+  file up, leaves other hooks alone) and copies the hook scripts to
+  `~/.memvault/hooks/`.
+- MCP: paste [`mcp-clients/qwenwork.json`](mcp-clients/qwenwork.json) under
+  连接器 → 自定义 MCP — QwenWork does not let an agent register a stdio server.
+  The optional plugin route (plugin-root `.mcp.json` + a connector toggle in
+  设置 → 专家套件) is documented in [`qwenwork/README.md`](qwenwork/README.md).
+- Identity: `qwenwork`, detected from QwenWork's own product env
+  (`QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn`) or its
+  `/.qwenworkcn/logs/hooks/` transcript path — both checked before the Codex
+  signals, because a QwenWork payload carries the Codex fingerprint too.
+
 ## Grok Build
 
 ```

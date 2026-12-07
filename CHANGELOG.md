@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- QwenWork (千问办公) host support: `integrations/qwenwork/install.sh` merges
+  SessionStart / Stop / SessionEnd **host** hooks into
+  `~/.qwenworkcn/settings.json` (idempotent, backs the file up, leaves other
+  hooks alone) and copies the hook scripts to `~/.memvault/hooks/`;
+  `integrations/mcp-clients/qwenwork.json` registers the MCP server with the
+  `qwenwork` identity; `agents.example.yaml` gains a `qwenwork` entry and
+  `agent_adapt.rs` a matching fingerprint. QwenWork's plugin loader only wires
+  `PreToolUse`/`PostToolUse`, which is why the hooks are host-level —
+  see `integrations/qwenwork/README.md` for the verified host contract
+  (transcript shape, plugin-root `.mcp.json`, connector toggle, `session_id`
+  stability across restarts).
+- The four plugin skills now say to pass `agent_id` on MemVault tool calls.
+  `MEMVAULT_AGENT_ID` in the MCP server environment binds credentials only; it
+  does not change a call's default `agent_id`, which stays `unknown`.
+
+### Fixed
+
+- Host detection no longer files QwenWork sessions as `codex`. A QwenWork hook
+  payload carries `model` + `permission_mode` — exactly the Codex fingerprint —
+  so `mv_default_agent_id` now checks QwenWork's own product env
+  (`QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn`, `QWENWORK_*`) and its
+  `/.qwenworkcn/logs/hooks/` transcript path first, and `mv_payload_is_codex`
+  refuses a QwenWork transcript path the same way it refuses a Claude Code one.
+- Strip QwenWork's host envelopes (`<workspace_context>`,
+  `<system_reminder>` / `<system-reminder>`, `<context_checkpoint>`,
+  `<user-selected-text>`) and Claude Code's host reminders
+  (`<context_window_protection>`, `<tool-reminder>`) from user turns.
+  `<context_checkpoint>` is a replay of the previous session's conversation, so
+  unstripped it fed the extractor its own prior transcript as a human prompt and
+  consumed the extraction byte cap (measured: ~77% of a real session's user prose
+  bytes). Claude Code's `<command-*>` / `<local-command-*>` envelopes are
+  deliberately left alone — their bodies are the user's own slash-command
+  arguments and command output.
+
 ## [0.7.18] - 2026-12-07
 
 ### Fixed

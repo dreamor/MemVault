@@ -510,10 +510,11 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 | **DeepSeek Harness (dsh)** | 仓库自带 Cordis 插件 [`dsh-plugin/`](dsh-plugin/)——见 [docs/INSTALL.md §2.5](docs/INSTALL.md#25-deepseek-harness-dsh) | ✅ system prompt | ✅ 每轮结束 |
 | **Gemini CLI / Antigravity** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ 规则文件 + 工具 | ❌ |
 | **Codex CLI** | `codex plugin marketplace add dreamor/memvault`,然后在插件浏览器安装 `memvault@memvault`——复用同一个 [`plugins/memvault/`](plugins/memvault/) 打包;手动兜底见 [integrations/codex/](integrations/codex/) | ✅ SessionStart hook（需在 `/hooks` 里信任一次） | ✅ 自带 Stop hook,需在 `/hooks` 信任;`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
+| **千问办公 (QwenWork)** | `sh integrations/qwenwork/install.sh`(装宿主级 hook——插件打包不适用),再把 [`integrations/mcp-clients/qwenwork.json`](integrations/mcp-clients/qwenwork.json) 粘贴到 连接器 → 自定义 MCP | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 
 ⚠️ = 该 host 没有注入型 hook;注入靠自带的 canonical 规则文本驱动(agent 开场调一次 `session_start`)。
 
-**Tier 2 —— 粘贴一段 MCP 配置。** [integrations/mcp-clients/](integrations/mcp-clients/) 里是经过 CI 严格 JSON 校验的注册片段,各 host 用独立身份(合并目标路径见其 [README](integrations/mcp-clients/README.md)):Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop。
+**Tier 2 —— 粘贴一段 MCP 配置。** [integrations/mcp-clients/](integrations/mcp-clients/) 里是经过 CI 严格 JSON 校验的注册片段,各 host 用独立身份(合并目标路径见其 [README](integrations/mcp-clients/README.md)):Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop · 千问办公 (QwenWork)。
 
 **Tier 3 —— 原生清单,装后验证。** Qoder(`.qoder/rules/` + `.qoder-plugin/` + `UserPromptSubmit` hook 模板)、Grok Build(`grok plugin install dreamor/memvault --trust`)、Hermes Python 插件([integrations/hermes/](integrations/hermes/),`pre_llm_call` 注入 + 抽数助手)与 pi 扩展(`pi-extension/`,`pi install git:github.com/dreamor/memvault`)均已在仓库内;OpenClaw 与 Swival 消费生成的根级 `skills/`(同时导出 `.openclaw/skills/`);Devin 仍为手工配方,见 [integrations/README.md](integrations/README.md)。
 
