@@ -17,6 +17,10 @@ four skills and the four commands.
    hook alone. Re-running it replaces only its own groups (marked
    `_memvault: true`).
 
+The copied scripts are a **snapshot**: after upgrading MemVault, re-run
+`install.sh` so `~/.memvault/hooks/` matches the new release. Nothing refreshes
+them automatically.
+
 Then start a new Qoder session. Extraction and outcome inference stay off until
 you opt in with `MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1`.
 

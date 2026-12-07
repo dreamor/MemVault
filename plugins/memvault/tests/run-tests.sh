@@ -839,11 +839,32 @@ if repository:
                     assert field not in hook, \
                         "QwenWork %s hook must not use %s (rejected by an engine hook compiler)" % (event, field)
                 cmd = hook.get("command", "")
-                assert "${CLAUDE_PLUGIN_ROOT}" in cmd, \
-                    "QwenWork hook command must be anchored on ${CLAUDE_PLUGIN_ROOT}: %r" % cmd
+                assert "${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}" in cmd, \
+                    "QwenWork hook command must fall back to the installed snapshot when the engine does not inject the plugin root: %r" % cmd
                 script = cmd.split("/")[-1].rstrip('"')
                 assert os.path.isfile(os.path.join(qw_root, "hooks", script)), \
                     "QwenWork hook command points at a missing script: %s" % script
+
+    # The shared Claude Code / Codex bundle must keep the plain
+    # ${CLAUDE_PLUGIN_ROOT} form: those hosts do inject the variable, so a
+    # fallback there would change behaviour for hosts that already work.
+    shared_hooks = load(os.path.join("plugins", "memvault", "hooks", "hooks.json"))
+    for event, groups in shared_hooks.get("hooks", {}).items():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                cmd = hook.get("command", "")
+                assert "${CLAUDE_PLUGIN_ROOT}" in cmd, \
+                    "shared hook command must stay anchored on ${CLAUDE_PLUGIN_ROOT}: %r" % cmd
+                assert ":-" not in cmd, \
+                    "shared hook command must not gain a fallback: %r" % cmd
+
+    # /memvault-doctor must not read a manifest path that still contains an
+    # unexpanded ${...}: on a host that does not expose the plugin root it
+    # resolves to a literal directory that does not exist.
+    doctor = open(os.path.join("plugins", "memvault", "commands", "memvault-doctor.md"),
+                  encoding="utf-8").read()
+    assert "is **not** set" in doctor and "`unknown`" in doctor, \
+        "doctor must handle an unset ${CLAUDE_PLUGIN_ROOT} instead of reading a literal path"
 print("ok - manifests parse and stay consistent")
 PYEOF
 rc=$?

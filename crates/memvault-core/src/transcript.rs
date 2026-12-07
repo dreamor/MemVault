@@ -832,6 +832,29 @@ const HOST_CONTEXT_TAGS: &[(&str, &str)] = &[
     ("<tool-reminder>", "</tool-reminder>"),
 ];
 
+/// The subset of [`HOST_CONTEXT_TAGS`] whose closing line may carry the user's
+/// real instruction on the same line.
+///
+/// QwenWork's "quote + follow-up" turn ends like this:
+///
+/// ```text
+/// <user-selected-text>
+/// …the quoted assistant answer…
+/// </user-selected-text> 这两个我已经开个新会话，你再看看
+/// ```
+///
+/// Requiring a standalone closing line leaves that whole envelope — quoted
+/// assistant prose included — in the extractor. Only QwenWork's own tags are
+/// listed: every Codex and Claude Code envelope keeps the stricter
+/// standalone-closing rule, so their behaviour stays byte-for-byte unchanged.
+const HOST_CONTEXT_TRAILING_CLOSE_TAGS: &[&str] = &[
+    "<workspace_context>",
+    "<system_reminder>",
+    "<system-reminder>",
+    "<context_checkpoint>",
+    "<user-selected-text>",
+];
+
 /// The end line of a leading Codex instruction preamble. Codex has emitted
 /// both `# AGENTS.md instructions for /repo` and `# AGENTS.md instructions`;
 /// future variants may change the suffix again. Recognize the structural
@@ -985,6 +1008,42 @@ fn annotation_comments(lines: &[&str]) -> String {
     comments.join("\n")
 }
 
+/// The closing line of a multi-line host envelope, plus the real text that
+/// follows the closing tag on that line when the host emits one.
+///
+/// Only tags in [`HOST_CONTEXT_TRAILING_CLOSE_TAGS`] may close with trailing
+/// text; every other envelope still requires a standalone closing line, which
+/// is what keeps the other hosts' behaviour unchanged. The closing tag must
+/// start the line and the line must be structural: fenced code, blockquotes
+/// and indented literals stay literal, and so does prose that merely mentions
+/// a closing tag mid-line.
+fn host_envelope_end(
+    lines: &[&str],
+    structural: &[bool],
+    start: usize,
+    open: &str,
+    close: &str,
+) -> Option<(usize, Option<String>)> {
+    let allow_trailing = HOST_CONTEXT_TRAILING_CLOSE_TAGS.contains(&open);
+    ((start + 1)..lines.len()).find_map(|i| {
+        if !structural[i] {
+            return None;
+        }
+        if lines[i].trim() == close {
+            return Some((i, None));
+        }
+        if !allow_trailing {
+            return None;
+        }
+        let rest = lines[i].trim_start().strip_prefix(close)?;
+        let tail = trim_wrapper_separator(rest);
+        if tail.trim().is_empty() {
+            return Some((i, None));
+        }
+        Some((i, Some(tail.to_string())))
+    })
+}
+
 /// Strip only validated host ranges, preserving real text before/after them.
 /// `## My request:` is structural ONLY inside a known leading request wrapper;
 /// the first marker ends that wrapper, so later literal headings stay intact.
@@ -1014,13 +1073,22 @@ fn normalize_user_text(text: &str) -> String {
         let closed_after = |start: usize, close: &str| {
             ((start + 1)..lines.len()).find(|&i| structural[i] && lines[i].trim() == close)
         };
-        if let Some(end) = instruction_preamble_end(&lines, &structural, start).or_else(|| {
-            HOST_CONTEXT_TAGS
-                .iter()
-                .find(|(open, _)| heading == *open)
-                .and_then(|(_, close)| closed_after(start, close))
-        }) {
+        if let Some(end) = instruction_preamble_end(&lines, &structural, start) {
             removed[start..=end].fill(true);
+            cursor = end + 1;
+            continue;
+        }
+        if let Some((open, close)) = HOST_CONTEXT_TAGS.iter().find(|(open, _)| heading == *open)
+            && let Some((end, tail)) = host_envelope_end(&lines, &structural, start, open, close)
+        {
+            // The envelope body is host scaffolding either way; only the
+            // closing line may still carry the user's own instruction.
+            removed[start..end].fill(true);
+            if let Some(tail) = tail {
+                replacements.insert(end, tail);
+            } else {
+                removed[end] = true;
+            }
             cursor = end + 1;
             continue;
         }
@@ -2249,5 +2317,51 @@ Explain the failing test";
         let parsed = parse_turns(raw);
         assert_eq!(parsed.turns[0].seq, 0);
         assert_eq!(parsed.turns[1].seq, 2);
+    }
+
+    #[test]
+    fn qwenwork_quote_followup_keeps_only_the_following_instruction() {
+        // The real QwenWork shape: a quoted assistant answer, then the user's
+        // follow-up on the closing line. The quoted prose must never reach the
+        // extractor, and the instruction must survive without the bare tag.
+        let text = "<user-selected-text>\n\
+我上一轮的回答正文\n\
+</user-selected-text> 这两个我已经开个新会话，你再看看";
+        let parsed = parse_turns(&claude_user(text));
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(
+            parsed.turns[0].segments[0],
+            "这两个我已经开个新会话，你再看看"
+        );
+    }
+
+    #[test]
+    fn qwenwork_trailing_close_respects_fences_quotes_indent_and_midline_mentions() {
+        for text in [
+            "```\n<user-selected-text>\nquoted\n</user-selected-text> tail\n```",
+            "> <user-selected-text>\n> quoted\n> </user-selected-text> tail",
+            "    <user-selected-text>\n    quoted\n    </user-selected-text> tail",
+            "<user-selected-text>\nquoted\nsee </user-selected-text> tail",
+        ] {
+            let parsed = parse_turns(&claude_user(text));
+            assert_eq!(parsed.turns.len(), 1, "retained: {text}");
+            assert_eq!(parsed.turns[0].segments[0], text, "retained: {text}");
+        }
+    }
+
+    #[test]
+    fn other_hosts_still_require_a_standalone_closing_line() {
+        // Deliberately unchanged: only QwenWork's tags may close with trailing
+        // text, so Codex and Claude Code keep their current behaviour exactly.
+        let codex = "<environment_context>\n  <cwd>/repo</cwd>\n\
+</environment_context> Explain schema";
+        assert_eq!(parse_turns(&codex_user(codex)).turns[0].segments[0], codex);
+
+        let claude = "<context_window_protection>\nThe context window is nearly full.\n\
+</context_window_protection> Explain the failing test";
+        assert_eq!(
+            parse_turns(&claude_user(claude)).turns[0].segments[0],
+            claude
+        );
     }
 }

@@ -10,7 +10,16 @@ memories into the rule files those agents already read.
 
 **Identity.** `memvault-cli sync` takes no `--agent-id`; export
 `MEMVAULT_AGENT_ID=<your host id>` (`claude-code`, `codex`, `qwenwork`, …) so the
-generated files are scoped to your host's rules instead of `default`.
+generated files are scoped to your host's rules instead of `default`. The
+variable is usually absent from an agent session's environment, so export it
+explicitly in the same command — without it the files are generated for
+`default`, whose scope is global-only and silently drops project memories.
+
+**Double injection.** `sync` writes into rule files the host already reads
+(`AGENTS.md`, `CLAUDE.md`, …). If that host also injects memories through
+MemVault hooks or `session_start`, the same memories arrive twice — prefer
+hooks there and skip `sync`. Hosts with no hook and no MCP are the intended
+audience.
 
 1. Run `memvault-cli sync` (add `--dir <dir>` to target a project directory).
    Use `--watch` to keep the files fresh during long sessions.
