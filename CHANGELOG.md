@@ -17,6 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Advance the Stop-hook extraction watermark for recognized transcripts that
   contain no extractable prose turns, so automation/host-only files are not
   rescanned indefinitely.
+- Treat a bare acknowledgment ("好", "ok", "继续") as a continuation of the
+  previous request instead of opening a one-word task, and treat a group that
+  contains an earlier group as the same request for episode idempotency.
+  Stops the "task = 好" episodes/lessons and their duplicate records.
+- Seed skill drafts only from distinct, actionable requests; questions,
+  acknowledgments and pasted host envelopes no longer become draft steps.
+- Give extracted state-like facts ("当前…待修", "存在需要修正…") a bounded
+  validity window (`MEMVAULT_STATE_FACT_TTL_DAYS`, default 14) instead of
+  keeping stale work-state facts forever.
+- Drop reflections that tell the agent to approve/reject, delete, publish or
+  push without confirmation, or that contradict an approved MUST rule.
 
 ## [0.7.17] - 2026-12-04
 

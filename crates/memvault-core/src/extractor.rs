@@ -108,6 +108,88 @@ static ATTRIBUTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("attribution regex is valid")
 });
 
+/// Default validity window for a fact that describes *current work state*
+/// ("当前有两处题面问题待修") rather than a durable preference. Such a fact is
+/// true when extracted and stale within days; without an expiry it stays
+/// searchable and injectable forever.
+pub const DEFAULT_STATE_FACT_TTL_DAYS: i64 = 14;
+
+/// Tag applied to facts given a validity window, so audits can find them.
+pub const STATE_FACT_TAG: &str = "state:transient";
+
+const STATE_FACT_MARKERS: &[&str] = &[
+    "待修",
+    "待办",
+    "待处理",
+    "待确认",
+    "最优先",
+    "进行中",
+    "尚未",
+    "还没",
+    "当前有",
+    "目前有",
+    "现在有",
+    "当前存在",
+    "目前存在",
+    "仍有",
+    "存在需要",
+    "需要修正",
+    "需要修复",
+    "remaining",
+    "pending",
+    "in progress",
+    "todo",
+    "to be fixed",
+    "needs to be fixed",
+    "still needs",
+    "unresolved",
+    "open issue",
+];
+
+/// Whether a fact's text describes transient work state rather than a
+/// durable trait. Heuristic and deliberately narrow: only known "current
+/// state" markers qualify, so ordinary preferences/facts never expire.
+pub fn is_state_like_fact(content: &str) -> bool {
+    let lower = content.to_lowercase();
+    STATE_FACT_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn state_fact_ttl_days() -> i64 {
+    std::env::var("MEMVAULT_STATE_FACT_TTL_DAYS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|days| *days > 0)
+        .unwrap_or(DEFAULT_STATE_FACT_TTL_DAYS)
+}
+
+/// Expiry stamp for a state-like fact, or `None` when it should not expire.
+/// Separate from [`apply_fact_validity`] so save sites that move fields into
+/// `Memory::new` can compute the stamp first.
+pub fn state_fact_expiry(
+    content: &str,
+    memory_type: &MemoryType,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    (*memory_type == MemoryType::Fact && is_state_like_fact(content))
+        .then(|| chrono::Utc::now() + chrono::Duration::days(state_fact_ttl_days()))
+}
+
+/// Give an extracted state-like fact a validity window and provenance tag.
+/// Call at every extraction save site so CLI, MCP and REST agree.
+pub fn apply_fact_validity(extracted: &ExtractedMemory, memory: &mut Memory) {
+    if memory.expires_at.is_some() {
+        return;
+    }
+    let Some(expiry) = state_fact_expiry(&extracted.content, &extracted.memory_type) else {
+        return;
+    };
+    memory.expires_at = Some(expiry);
+    if !memory.tags.iter().any(|tag| tag == STATE_FACT_TAG) {
+        memory.tags.push(STATE_FACT_TAG.to_string());
+    }
+}
+
 pub struct Extractor;
 
 impl Extractor {
@@ -639,6 +721,55 @@ impl Extractor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_like_facts_get_a_validity_window() {
+        assert!(is_state_like_fact(
+            "用户维护 exam-helper，当前有两处题面问题待修"
+        ));
+        assert!(is_state_like_fact("用户的题库项目存在需要修正的题目错误"));
+        assert!(!is_state_like_fact("用户偏好用 Rust 重写脚本"));
+
+        let extracted = ExtractedMemory {
+            content: "当前有两处题面问题待修".into(),
+            instruction: None,
+            memory_type: MemoryType::Fact,
+            priority: Priority::Reference,
+            tags: Vec::new(),
+            confidence: 0.8,
+        };
+        let mut memory = Memory::new(
+            MemoryType::Fact,
+            extracted.content.clone(),
+            Priority::Reference,
+            SourceAgent {
+                id: "test".into(),
+                agent_type: "test".into(),
+                session_id: None,
+            },
+        );
+        apply_fact_validity(&extracted, &mut memory);
+        assert!(memory.expires_at.is_some());
+        assert!(memory.tags.iter().any(|tag| tag == STATE_FACT_TAG));
+
+        let durable = ExtractedMemory {
+            memory_type: MemoryType::Preference,
+            content: "当前优先使用 Rust".into(),
+            ..extracted
+        };
+        let mut durable_memory = Memory::new(
+            MemoryType::Preference,
+            durable.content.clone(),
+            Priority::Reference,
+            SourceAgent {
+                id: "test".into(),
+                agent_type: "test".into(),
+                session_id: None,
+            },
+        );
+        apply_fact_validity(&durable, &mut durable_memory);
+        assert!(durable_memory.expires_at.is_none());
+    }
 
     #[test]
     fn test_extract_preference() {
