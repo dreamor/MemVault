@@ -30,6 +30,11 @@ JSON_VERSION_FILES = [
     "plugins/memvault/.codex-plugin/plugin.json",
     "gemini-extension.json",
     ".qoder-plugin/plugin.json",
+    # QwenWork reads .qwenwork-plugin/plugin.json for plugin management and
+    # .claude-plugin/plugin.json for runtime contributions; both carry the
+    # release version and are generated from one canonical file.
+    "integrations/qwenwork/plugin/.qwenwork-plugin/plugin.json",
+    "integrations/qwenwork/plugin/.claude-plugin/plugin.json",
     "dsh-plugin/package.json",
     "pi-extension/package.json",
     "dashboard/package.json",

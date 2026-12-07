@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A native QwenWork (千问办公) plugin in `integrations/qwenwork/plugin/`:
+  a host-owned `.mcp.json` (the only MCP source QwenWork reads), the four
+  skills, the four commands and a portable `hooks/hooks.json`. It ships **two**
+  manifests on purpose — plugin management and ZIP install read
+  `.qwenwork-plugin/plugin.json`, while the runtime contribution scanner that
+  exposes skills/commands/hooks to a session reads only `.qoder-plugin/` or
+  `.claude-plugin/plugin.json` — generated from one canonical file and held
+  identical by `scripts/check-rule-parity.sh`. The plugin is self-contained
+  (QwenWork resolves declared paths inside the plugin root and rejects `..`,
+  symlinks and a declared skills directory without its own `SKILL.md`), so
+  `scripts/gen-rule-copies.sh` now generates its copies.
+  `scripts/check-release-versions.py` and the CI manifest lint cover the new
+  files, and `plugins/memvault/tests/run-tests.sh` resolves every declared
+  path instead of trusting it.
+
 ## [0.7.19] - 2026-12-07
 
 ### Added

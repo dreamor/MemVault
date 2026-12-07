@@ -49,4 +49,35 @@ for skill_dir in "$ROOT"/plugins/memvault/skills/memvault-*; do
     cp -R "$skill_dir" "$ROOT/.openclaw/skills/"
 done
 
+# QwenWork (千问办公) loads a plugin from a self-contained directory: the
+# plugin root is the directory holding the manifest, and every declared
+# skills/commands path must resolve inside it (no `..`, no symlinks — the
+# runtime stager rejects both). So the plugin ships byte-copies of the
+# canonical bundle instead of pointing at plugins/memvault/.
+#
+# Hand-written, never regenerated: .qwenwork-plugin/plugin.json (canonical),
+# .mcp.json (host-owned MCP) and hooks/hooks.json (QwenWork-specific: no
+# matcher, no statusMessage — see integrations/qwenwork/README.md).
+QW_PLUGIN="$ROOT/integrations/qwenwork/plugin"
+QW_MANIFEST="$QW_PLUGIN/.qwenwork-plugin/plugin.json"
+[ -f "$QW_MANIFEST" ] || { echo "missing QwenWork manifest: $QW_MANIFEST" >&2; exit 1; }
+
+mkdir -p "$QW_PLUGIN/.claude-plugin" "$QW_PLUGIN/skills" "$QW_PLUGIN/commands" \
+    "$QW_PLUGIN/hooks" "$QW_PLUGIN/bin" "$QW_PLUGIN/assets"
+
+# QwenWork's *runtime* contribution scanner only reads .qoder-plugin/ or
+# .claude-plugin/plugin.json, while plugin management and ZIP install prefer
+# .qwenwork-plugin/plugin.json. Both are needed, and they must not drift.
+cp "$QW_MANIFEST" "$QW_PLUGIN/.claude-plugin/plugin.json"
+
+for skill_dir in "$ROOT"/plugins/memvault/skills/memvault-*; do
+    cp -R "$skill_dir" "$QW_PLUGIN/skills/"
+done
+cp "$ROOT"/plugins/memvault/commands/memvault-*.md "$QW_PLUGIN/commands/"
+# hooks.json is QwenWork-specific; only the shell scripts are copies.
+cp "$ROOT"/plugins/memvault/hooks/*.sh "$QW_PLUGIN/hooks/"
+cp "$ROOT/plugins/memvault/bin/memvault-mcp-launcher" "$QW_PLUGIN/bin/"
+cp "$ROOT/plugins/memvault/assets/memvault-logo.png" "$QW_PLUGIN/assets/"
+
 printf 'regenerated rule copies in %s (plus .qoder/rules/, skills/, .openclaw/skills/)\n' "$OUT"
+printf 'regenerated QwenWork plugin copies in %s\n' "$QW_PLUGIN"

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "memvault": {
+      "type": "stdio",
+      "command": "./bin/memvault-mcp-launcher",
+      "args": ["--transport", "stdio"],
+      "env": {
+        "MEMVAULT_AGENT_ID": "qwenwork"
+      }
+    }
+  }
+}

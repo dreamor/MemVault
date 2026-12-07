@@ -29,22 +29,30 @@ commands, and the lifecycle hooks are installed as **host** hooks.
 
 ## QwenWork (千问办公)
 
-Full lifecycle support through **host** hooks rather than the plugin bundle —
-QwenWork's plugin loader only wires `PreToolUse`/`PostToolUse` on the opencode
-engine, so the shared `hooks/hooks.json` is ignored there.
+A **native plugin** ([`qwenwork/plugin/`](qwenwork/plugin/)) plus host hooks —
+both are needed because QwenWork's two engines take lifecycle hooks from
+different places: the opencode engine compiles only `PreToolUse`/`PostToolUse`
+from a plugin, while the qwencode engine ignores host `settings.json` hooks.
 
-- Install: `sh integrations/qwenwork/install.sh` merges SessionStart / Stop /
-  SessionEnd hooks into `~/.qwenworkcn/settings.json` (idempotent, backs the
-  file up, leaves other hooks alone) and copies the hook scripts to
-  `~/.memvault/hooks/`.
-- MCP: paste [`mcp-clients/qwenwork.json`](mcp-clients/qwenwork.json) under
-  连接器 → 自定义 MCP — QwenWork does not let an agent register a stdio server.
-  The optional plugin route (plugin-root `.mcp.json` + a connector toggle in
-  设置 → 专家套件) is documented in [`qwenwork/README.md`](qwenwork/README.md).
+- Plugin: `cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault`,
+  then switch the `memvault` connector on in 设置 → 专家套件 → MemVault → 连接器
+  (no agent-reachable API for that toggle). The plugin carries the host-owned
+  `.mcp.json`, the four skills, the four commands and a portable
+  `hooks/hooks.json`; it needs **both** `.qwenwork-plugin/plugin.json` (plugin
+  management / ZIP install) and `.claude-plugin/plugin.json` (the runtime
+  contribution scanner), which `gen-rule-copies.sh` keeps identical.
+- Host hooks: `sh integrations/qwenwork/install.sh` merges SessionStart / Stop /
+  SessionEnd into `~/.qwenworkcn/settings.json` (idempotent, backs the file up,
+  leaves other hooks alone) and copies the hook scripts to `~/.memvault/hooks/`.
+- MCP without the plugin: paste [`mcp-clients/qwenwork.json`](mcp-clients/qwenwork.json)
+  under 连接器 → 自定义 MCP — QwenWork does not let an agent register a stdio
+  server.
 - Identity: `qwenwork`, detected from QwenWork's own product env
   (`QODER_WORK_INTEGRATION_PRODUCT=qwenworkcn`) or its
   `/.qwenworkcn/logs/hooks/` transcript path — both checked before the Codex
   signals, because a QwenWork payload carries the Codex fingerprint too.
+- Contract details, including what is **not** verified yet:
+  [`qwenwork/README.md`](qwenwork/README.md).
 
 ## Grok Build
 
