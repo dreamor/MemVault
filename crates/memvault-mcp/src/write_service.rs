@@ -620,6 +620,7 @@ pub(crate) fn extraction_memories(
             memory.tags = candidate.tags.clone();
             memory.tags.push(format!("method:{method}"));
             memory.confidence = candidate.confidence;
+            memvault_core::extractor::apply_fact_validity(candidate, &mut memory);
             memory.fact_assertion = assertions.and_then(|items| items[i].clone());
             // Resolved explicit extraction is the same producer operation across
             // REST/MCP. Normalize only its transport-specific type label; retain
