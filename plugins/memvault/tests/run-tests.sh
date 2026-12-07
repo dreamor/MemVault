@@ -332,6 +332,8 @@ claude-code-stop.json claude-code
 claude-code-prompt.json claude-code
 qwenwork-stop.json qwenwork
 qwenwork-session-start.json qwenwork
+qoder-stop.json qoder
+qoder-session-start.json qoder
 CASES
 
 # 13b. QwenWork's envelope carries `model` + `permission_mode`, which is the
@@ -360,6 +362,37 @@ else
     fail "qwenwork host env selects the qwenwork agent id"
 fi
 
+# 13d. Qoder's envelope carries `permission_mode`, and any event that also
+#      carries `model` would satisfy the Codex fingerprint — so a Qoder payload
+#      must resolve to `qoder` and never to `codex`. Built inline because no
+#      captured Qoder payload has carried `model` yet; this guards the day one
+#      does.
+printf '%s\n' '{"session_id":"s","transcript_path":"/Users/x/.qoder/projects/p/s.jsonl","cwd":"/x","hook_event_name":"Stop","workspace_dirs":["/x"],"permission_mode":"default","model":"qoder-model"}' \
+    >"$TMP/qoder-with-model.json"
+: >"$STUB_CALLS"
+if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
+    MEMVAULT_AGENT_ID= MEMVAULT_HOOK_EXTRACT=1 \
+    sh "$HOOKS/session-extract.sh" <"$TMP/qoder-with-model.json" >/dev/null 2>&1 &&
+    grep -q -- '--agent-id qoder' "$STUB_CALLS" &&
+    ! grep -q -- '--agent-id codex' "$STUB_CALLS"; then
+    ok "qoder payload with model is never mistaken for codex"
+else
+    fail "qoder payload with model is never mistaken for codex"
+fi
+
+# 13e. Qoder detection is payload-only: QwenWork exports QODER_* variables into
+#      its own host hooks, so a QODER_-prefixed env signal would risk filing a
+#      QwenWork session as `qoder`. Qoder env alone must not select `qoder`.
+: >"$STUB_CALLS"
+if env QODER_PROJECT_DIR=/x QODER_HOME=/x QODER_PLUGIN_ROOT=/x \
+    MEMVAULT_AGENT_ID= MEMVAULT_HOOK_EXTRACT=1 \
+    sh "$HOOKS/session-extract.sh" <"$FIXTURES/claude-code-stop.json" >/dev/null 2>&1 &&
+    ! grep -q -- '--agent-id qoder' "$STUB_CALLS"; then
+    ok "QODER_* env alone never selects the qoder agent id"
+else
+    fail "QODER_* env alone never selects the qoder agent id"
+fi
+
 # 14. SessionStart takes the same signal, so recall is scoped with the host's
 #     own agent id instead of always Claude Code's.
 : >"$STUB_CALLS"
@@ -382,6 +415,17 @@ if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
     ok "qwenwork SessionStart payload scopes recall with the qwenwork agent id"
 else
     fail "qwenwork SessionStart payload scopes recall with the qwenwork agent id"
+fi
+
+# 14a-2. Same for Qoder.
+: >"$STUB_CALLS"
+if env -u CODEX_HOME -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_VERSION \
+    MEMVAULT_AGENT_ID= sh "$HOOKS/session-start.sh" <"$FIXTURES/qoder-session-start.json" \
+    >"$TMP/out" 2>/dev/null &&
+    grep -q -- 'session-start --agent-id qoder' "$STUB_CALLS"; then
+    ok "qoder SessionStart payload scopes recall with the qoder agent id"
+else
+    fail "qoder SessionStart payload scopes recall with the qoder agent id"
 fi
 
 # 14b. A Codex session with a CLI newer than the cached plugin queues one
@@ -636,6 +680,64 @@ assert "bin/memvault-mcp-launcher" in claude_server.get("command", ""), \
     "plugin.json mcpServers must use the bundled launcher"
 assert "${CLAUDE_PLUGIN_ROOT}" in claude_server.get("command", ""), \
     "Claude Code needs ${CLAUDE_PLUGIN_ROOT} for a plugin-relative command"
+
+# Qoder reads .qoder-plugin/plugin.json from the repository root, so its plugin
+# root is the repo root — every path it declares is repo-root-relative, unlike
+# the Claude/Codex manifests whose plugin root is plugins/memvault. A declared
+# path that does not exist is exactly how the shipped Qoder hook template ended
+# up pointing at <root>/hooks/qoder-prompt.sh, a file that never existed, so
+# every path below is resolved rather than trusted.
+if repository:
+    qoder_manifest = os.path.join(root, ".qoder-plugin", "plugin.json")
+    assert os.path.isfile(qoder_manifest), \
+        ".qoder-plugin/plugin.json is the Qoder manifest"
+    qoder = load(".qoder-plugin/plugin.json")
+    assert qoder.get("name") == claude["name"], \
+        "Qoder manifest must share the plugin name"
+    assert qoder.get("version") == claude["version"], \
+        "Qoder manifest must share the version"
+    for key in ("skills", "mcpServers"):
+        rel_path = qoder.get(key)
+        assert isinstance(rel_path, str) and rel_path.startswith("./"), \
+            "Qoder manifest %s must be a plugin-root-relative ./ path" % key
+        assert os.path.exists(os.path.join(root, rel_path[2:])), \
+            "Qoder manifest %s points at a missing path: %s" % (key, rel_path)
+    commands = qoder.get("commands")
+    assert isinstance(commands, dict) and len(commands) == 4, \
+        "Qoder manifest must declare the 4 bundled commands"
+    for name, entry in commands.items():
+        source = entry.get("source")
+        assert isinstance(source, str) and source.startswith("./"), \
+            "Qoder command %s must use a plugin-root-relative ./ source" % name
+        assert os.path.isfile(os.path.join(root, source[2:])), \
+            "Qoder command %s points at a missing file: %s" % (name, source)
+        assert entry.get("description"), \
+            "Qoder command %s needs a description" % name
+    qoder_interface = qoder.get("interface")
+    assert isinstance(qoder_interface, dict), \
+        "Qoder manifest must declare an `interface` block for its detail page"
+    for field in ("composerIcon", "logo"):
+        rel_path = qoder_interface.get(field)
+        assert rel_path and os.path.isfile(os.path.join(root, rel_path[2:])), \
+            "Qoder interface.%s points at a missing file: %s" % (field, rel_path)
+    # Qoder expands ${QODER_PLUGIN_ROOT} in an MCP server command (its own
+    # plugins rely on it). A relative ./bin/... command would resolve against
+    # the repository root, where bin/ does not exist.
+    qoder_mcp = load(os.path.join(root, qoder["mcpServers"][2:]))
+    server = qoder_mcp["mcpServers"]["memvault"]
+    assert server["command"].startswith("${QODER_PLUGIN_ROOT}/"), \
+        "Qoder MCP command must be anchored on ${QODER_PLUGIN_ROOT}, got %r" % server["command"]
+    launcher_rel = server["command"].split("${QODER_PLUGIN_ROOT}/", 1)[1]
+    assert os.path.isfile(os.path.join(root, launcher_rel)), \
+        "Qoder MCP command points at a missing file: %s" % launcher_rel
+    assert os.access(os.path.join(root, launcher_rel), os.X_OK), \
+        "Qoder MCP launcher must be executable (Qoder execs it directly)"
+    # Qoder's lifecycle hooks are host-level on purpose: Qoder discovers plugin
+    # hooks from <plugin-root>/hooks/hooks.json, and the repository root is also
+    # Grok Build's plugin root, so a repo-root hooks.json would activate
+    # MemVault's Stop/SessionEnd hooks for Grok too.
+    assert not os.path.exists(os.path.join(root, "hooks", "hooks.json")), \
+        "do not add a repo-root hooks/hooks.json: Grok Build shares that plugin root"
 print("ok - manifests parse and stay consistent")
 PYEOF
 rc=$?
