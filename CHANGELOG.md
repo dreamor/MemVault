@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Bumped `metrics` to 0.25 and `metrics-exporter-prometheus` to 0.19 together.
+  The 0.19 exporter pulls its own `metrics` 0.25 facade, so bumping either
+  crate alone left the server's counters recorded on a facade with no
+  installed recorder and made `/metrics` render empty. The endpoint test now
+  records its own sample instead of depending on sibling-test ordering.
 - `integrations/qwenwork/README.md` corrects the two-manifest claim: on the
   verified build the host itself rewrites `.qwenwork-plugin/plugin.json` into
   `.qoder-plugin/plugin.json` (writing `.qwenwork-format.json` and emptying the
