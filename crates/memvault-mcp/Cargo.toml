@@ -31,8 +31,8 @@ uuid.workspace = true
 # binary so cargo install / brew / release archives ship the UI by default.
 rust-embed = "8"
 mime_guess = "2"
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 [dev-dependencies]
 reqwest.workspace = true
