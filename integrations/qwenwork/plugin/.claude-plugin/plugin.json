@@ -1,6 +1,6 @@
 {
   "name": "memvault",
-  "version": "0.7.20",
+  "version": "0.7.21",
   "displayName": "MemVault",
   "description": "Shared memory for AI agents. Plugin-root .mcp.json provides the MemVault MCP server; skills and commands come from this manifest; lifecycle hooks ship in hooks/hooks.json.",
   "descriptionZh": "跨 AI 助手的共享记忆：本地 MCP 服务、4 个 skill 与 4 个命令，会话开始召回 / 会话结束抽取由 hooks 提供。",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.21] - 2026-12-08
+
 ### Fixed
 
 - QwenWork's "quote + follow-up" turn no longer leaks the quoted assistant
