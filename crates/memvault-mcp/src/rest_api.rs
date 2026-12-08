@@ -5286,6 +5286,10 @@ mod tests {
     #[tokio::test]
     async fn test_metrics_endpoint_renders() {
         let app = spawn_app(false).await;
+        // Record through the same metrics facade the handlers use. The recorder
+        // is process-wide and installed once, so without our own sample this
+        // test depends on whichever sibling tests happened to run first.
+        metrics::counter!("memvault_metrics_probe_total").increment(1);
         let resp = app
             .client
             .get(format!("{}/metrics", app.base))
