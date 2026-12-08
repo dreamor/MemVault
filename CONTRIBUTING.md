@@ -36,6 +36,7 @@ We use a PR-centric collaboration model:
 | `cargo build -p memvault-cli` | Build the CLI only |
 | `cargo build -p memvault-mcp` | Build the MCP Server only |
 | `cargo build -p memvault-core` | Build the core library only |
+| `cargo build -p memvault-proxy` | Build the MCP proxy only |
 | `cargo test` | Run the full workspace test suite (core + integration/e2e/regression + MCP + proxy + CLI) |
 | `cargo test -- --nocapture` | Run tests with `println!` output visible |
 | `cargo test -p memvault-core` | Run only the core library's tests |
@@ -145,6 +146,7 @@ We use a PR-centric collaboration model:
 | `MEMVAULT_COMPLIANCE_JUDGE_MAX_TOKENS` | No | Per-call token budget for the compliance judge | `1200` |
 | `MEMVAULT_COMPLIANCE_JUDGE_JSON_MODE` | No | Request `response_format=json_object` from the judge provider | `false` |
 | `MEMVAULT_EXTRACT_ASSISTANT` | No | Extract memories from agent replies (`false` = never; `true` = extract but demote to `review:required`); user-verbatim extraction unaffected | `true` |
+| `MEMVAULT_STATE_FACT_TTL_DAYS` | No | Validity window (days) for extracted **state-like** facts such as “当前有…待修”; only applied to `Fact` memories matching the state-marker heuristic when `expires_at` is unset, and tags them `state:transient`. Non-positive/invalid values fall back to the default | `14` |
 | `MEMVAULT_DELTA_WRITE` | No | On save, checks near-duplicates in same namespace first (skips exact repeats, merges residuals into similar entries); `false`/`off` disables; bypass a single save with `--force`/`force_insert` | `true` |
 | `MEMVAULT_RELATIONS` | No | When `on`, `extract_memories(mode=llm)` additionally persists `supports`/`contradicts`/`sourced_from` relation triples | `false` |
 | `MEMVAULT_CONTEXT_NGRAM_WINDOW` | No | Session n-gram retrieval window: how many recent turns the proxy injection engine uses to build a recency-weighted retrieval key | `5` |

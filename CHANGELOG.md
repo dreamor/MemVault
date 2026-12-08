@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation sync: registered `MEMVAULT_STATE_FACT_TTL_DAYS` in the
+  environment reference (`.env.example`, README/README.zh-CN, CONTRIBUTING) and
+  in `CONFIG_KEYS`, so `memvault-cli status` reports where the state-fact
+  validity window came from.
+
 ## [0.7.21] - 2026-12-08
 
 ### Fixed
