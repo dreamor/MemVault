@@ -5,12 +5,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/session-start.sh\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-server.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/ensure-server.sh\"",
             "timeout": 10
           }
         ]
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-extract.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/session-extract.sh\"",
             "timeout": 15
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-outcome.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/session-outcome.sh\"",
             "timeout": 15
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-compliance-end.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/session-compliance-end.sh\"",
             "timeout": 10
           }
         ]
