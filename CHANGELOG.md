@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- QwenWork's "quote + follow-up" turn no longer leaks the quoted assistant
+  answer into extraction. Its envelope closes with the user's real instruction
+  on the same line (`</user-selected-text> 这两个我已经开个新会话，你再看看`),
+  which the standalone-closing-line rule did not match, so the whole envelope —
+  quoted assistant prose included — was treated as human input. A new
+  `HOST_CONTEXT_TRAILING_CLOSE_TAGS` subset lets **only QwenWork's own** tags
+  close with trailing text; Codex and Claude Code envelopes keep the stricter
+  rule, so their behaviour is unchanged.
+- `/memvault-doctor` no longer reads a manifest path that still contains an
+  unexpanded `${CLAUDE_PLUGIN_ROOT}`. Hosts that do not expose the plugin root
+  made it resolve to a literal directory that does not exist; the check now
+  reports the manifest version as `unknown` and names the host instead. The
+  set-variable path is unchanged.
+- QwenWork plugin hook commands fall back to the installed snapshot
+  (`${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}`) instead of failing on a literal
+  `/hooks/...` path when the engine does not inject the plugin root. The shared
+  Claude Code / Codex `hooks/hooks.json` is deliberately left on the plain
+  form.
+- `memvault-sync` now states that the generated rule files double-inject on
+  hosts that already recall through hooks or `session_start`, and that
+  `MEMVAULT_AGENT_ID` must be exported explicitly because agent sessions
+  usually do not inherit it.
+
+### Changed
+
+- `integrations/qwenwork/README.md` corrects the two-manifest claim: on the
+  verified build the host itself rewrites `.qwenwork-plugin/plugin.json` into
+  `.qoder-plugin/plugin.json` (writing `.qwenwork-format.json` and emptying the
+  source directory), so the generated `.claude-plugin/plugin.json` is a safety
+  net rather than a hard requirement. It also states that the plugin alone does
+  not provide lifecycle hooks on the opencode engine, and
+  `integrations/qoder/README.md` records that the copied hook scripts are a
+  snapshot that must be refreshed by re-running `install.sh` after an upgrade.
+
 ## [0.7.20] - 2026-12-07
 
 ### Added

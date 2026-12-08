@@ -33,13 +33,17 @@ hooks/*.sh, bin/, skills/, commands/, assets/   generated copies
 Three host rules shape that layout, each verified against the shipped
 QwenWork build:
 
-1. **Two manifests.** Plugin management and ZIP install read
-   `.qwenwork-plugin/plugin.json` (and `.qoder-plugin/` / `.claude-plugin/`),
-   but the runtime contribution scanner — the layer that actually exposes
-   skills, commands and hooks to a session — reads **only**
-   `.qoder-plugin/plugin.json` or `.claude-plugin/plugin.json`. A
-   `.qwenwork-plugin`-only plugin lists and connects but contributes nothing.
-   `scripts/gen-rule-copies.sh` generates the second manifest and
+1. **Two manifests, one of them generated.** Plugin management and ZIP install
+   read `.qwenwork-plugin/plugin.json` (and `.qoder-plugin/` /
+   `.claude-plugin/`), but the runtime contribution scanner — the layer that
+   actually exposes skills, commands and hooks to a session — reads **only**
+   `.qoder-plugin/plugin.json` or `.claude-plugin/plugin.json`. On the build
+   this was verified against, the host bridges that gap itself: after install
+   it rewrites `.qwenwork-plugin/plugin.json` into `.qoder-plugin/plugin.json`,
+   writes `.qwenwork-format.json` and empties `.qwenwork-plugin/`. The
+   generated `.claude-plugin/plugin.json` is therefore a **safety net** for
+   builds that do not migrate, not a hard requirement.
+   `scripts/gen-rule-copies.sh` generates it and
    `scripts/check-rule-parity.sh` fails if the two ever differ.
 2. **No path may leave the plugin root.** Declared `skills` / `commands` paths
    are resolved inside the plugin root; `..` and symlinked manifests are
@@ -55,6 +59,14 @@ QwenWork build:
    asserts no MCP config survives) happy. `cwd` is forced to the plugin root, so
    the relative `./bin/memvault-mcp-launcher` command is correct, and `.mcp.json`
    `env` is passed through and overrides the shell environment.
+4. **Hook commands fall back to the installed snapshot.** Every command is
+   `sh "${CLAUDE_PLUGIN_ROOT:-$HOME/.memvault}/hooks/<script>.sh"`. When the
+   engine injects the plugin root, the plugin's own copy runs; when it does
+   not, the command resolves to the scripts `install.sh` copied into
+   `~/.memvault/hooks/` instead of failing on a literal `/hooks/...` path. The
+   shared `plugins/memvault/hooks/hooks.json` (Claude Code) is deliberately
+   left on the plain `${CLAUDE_PLUGIN_ROOT}` form: that host does inject it, so
+   its behaviour is unchanged.
 
 The shared `plugins/memvault/` bundle deliberately has **no** `.mcp.json`:
 Claude Code reads that filename too, and a second registration of the same
@@ -76,6 +88,11 @@ commands are resolved per session.
 
 Connector ids are global: two plugins declaring the same connector id make
 QwenWork disable one of them, so keep the server name `memvault` unique.
+
+**The plugin alone is not the whole integration.** It provides MCP, skills and
+commands on both engines, but on the opencode engine its lifecycle hooks are
+dropped, so recall / extraction / compliance come from the host hooks that
+[`install.sh`](install.sh) writes. Install both.
 
 ## Host hooks (lifecycle on the opencode engine)
 
