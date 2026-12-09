@@ -52,6 +52,28 @@ fn temp_home() -> PathBuf {
     dir
 }
 
+#[test]
+fn agents_list_works_without_a_database_or_host_cli() {
+    let root = temp_home();
+    let home = root.join("home");
+    let cwd = root.join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let out = isolated_command(&home, &cwd)
+        .args(["agents", "list", "--json"])
+        .output()
+        .expect("spawn memvault-cli binary");
+    assert!(
+        out.status.success(),
+        "agents list failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("agents list --json must emit JSON");
+    assert!(value.as_array().is_some_and(|rows| !rows.is_empty()));
+}
+
 #[cfg(target_os = "linux")]
 struct ContentAccessWatch(std::fs::File);
 

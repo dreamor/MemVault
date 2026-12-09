@@ -181,6 +181,48 @@ An unrecognised name applies nothing and warns, rather than falling back to a
 default — a typo must not silently apply a different profile's settings.
 See [`docs/DESIGN.md` §7.5](DESIGN.md#75-configuration-layers-and-scenario-profiles).
 
+### 1.6.2 Interactive agent installer
+
+`memvault-cli` can register MemVault into the agent hosts it knows about. The
+installer lists them, lets you choose with the keyboard, then prints an exact
+plan before touching anything:
+
+```bash
+memvault-cli agents list          # what is supported, detected and installed
+memvault-cli agents install       # ↑/↓ move, Space select, Enter confirm
+memvault-cli agents install --dry-run
+memvault-cli agents verify codex
+```
+
+The command requires an interactive terminal. It reports GUI-only steps as
+**manual** instead of pretending they succeeded — for example Codex's
+`/hooks` trust prompt, QwenWork's connector toggle, or Claude Code's
+`/plugin` slash commands. Files are backed up before being merged, and JSON
+configs keep every other MCP server intact.
+
+The picker covers every host with a maintained integration: Claude Code,
+Codex CLI, Gemini CLI, Antigravity, OpenCode, Claude Desktop, Cursor, VS Code (Copilot
+Chat), Windsurf, Cline/Roo Code, Continue, Zed, JetBrains AI/Junie, QwenWork,
+Qoder, DeepSeek Harness (dsh), Obsidian, Grok Build, pi, Hermes Agent,
+OpenClaw, Swival and Devin. Hosts with a native file layout or CLI are
+automated where the host exposes a stable non-interactive install path; GUI
+toggles, trust prompts and IDE-only settings remain explicit **manual** steps.
+
+The OpenCode 2.x plugin directory and commands, QwenWork plugin tree and
+shared lifecycle hooks are embedded in the binary, so those adapters work
+after `cargo install`, Homebrew or `scripts/install.sh` without a checkout.
+Continue gets a project `.continue/mcpServers/memvault.json` drop-in,
+OpenClaw gets its four skills copied into `<workspace>/skills/`, and Devin
+Local gets `.devin/mcp_config.json` plus `.devin/rules/memvault.md`. OpenClaw
+MCP registration and Devin Cloud's remote MCP URL still require host-side
+confirmation.
+`MEMVAULT_DSH_PROFILE=<name>` selects a non-default dsh profile when more than
+one exists; the dsh adapter installs the published
+`@dreamor/dsh-memvault` package. The Obsidian adapter prints the
+community-plugin/BRAT steps because its release build lives in the separate
+`dreamor/memvault-obsidian` repository, and the plugin talks to the REST
+backend (`memvault-cli dashboard`).
+
 ### 1.7 MCP Proxy (optional, advanced)
 
 The third binary, `memvault-proxy`, sits between an agent and one or more
@@ -237,24 +279,43 @@ Verify with `claude mcp list` — `memvault` should appear.
 
 ### 2.3 Cline / Continue / Cursor
 
-Cline / Continue / Cursor all accept the standard `mcpServers` JSON — same
-shape as §2.1 — in their respective config files.
+Cline / Cursor accept the standard `mcpServers` JSON — same shape as §2.1 —
+in their respective config files. Continue is different: `~/.continue/config.yaml`
+uses a **list** under `mcpServers:` (merge
+`integrations/mcp-clients/continue.yaml`), while the JSON form
+(`continue.json`) is only valid inside `.continue/mcpServers/` (plural).
+`memvault-cli agents install` writes that JSON drop-in automatically.
+Cline CLI currently stores its config at
+`~/.cline/data/settings/cline_mcp_settings.json` (confirm for your version);
+the VS Code extension keeps it in extension global storage.
 
 ### 2.3.1 QwenWork (千问办公)
 
-QwenWork cannot take the shared plugin bundle: its plugin loader only wires
-`PreToolUse`/`PostToolUse` hooks, so recall/extraction/compliance are installed
-as **host hooks** instead:
+QwenWork has its own native plugin layout plus host hooks. `memvault-cli agents
+install` performs both file steps automatically:
 
 ```bash
-sh integrations/qwenwork/install.sh      # from a clone; or pass the hooks dir
+memvault-cli agents install
 ```
 
-That merges SessionStart / Stop / SessionEnd hooks into
+From a checkout, the equivalent manual steps install the self-contained plugin
+tree and merge SessionStart / Stop / SessionEnd hooks into
 `~/.qwenworkcn/settings.json` (idempotent, backs the file up, leaves other
-hooks alone) and copies the hook scripts to `~/.memvault/hooks/`. The MCP
-server still has to be pasted by hand under 连接器 → 自定义 MCP — QwenWork
-does not let an agent register a stdio server:
+hooks alone):
+
+```bash
+cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault
+sh integrations/qwenwork/install.sh
+```
+
+The plugin's host-owned `.mcp.json` provides the MCP server, while its two
+manifests expose the four skills and four commands to QwenWork's plugin manager
+and runtime scanner. After installation, open **设置 → 专家套件 → MemVault →
+连接器** and switch on `memvault`; there is no agent-reachable API for that
+toggle.
+
+If you deliberately skip the plugin, register the same stdio server under
+连接器 → 自定义 MCP instead:
 
 ```json
 {
@@ -268,7 +329,7 @@ does not let an agent register a stdio server:
 }
 ```
 
-Host quirks, the optional plugin route and troubleshooting:
+Host quirks and troubleshooting:
 [integrations/qwenwork/README.md](../integrations/qwenwork/README.md).
 
 ### 2.4 SSE / HTTP remote MCP
@@ -798,7 +859,12 @@ See [`docs/TROUBLESHOOTING.md`](TROUBLESHOOTING.md). Quick coverage:
 
 ---
 
-## 9. Agent plugin integrations (first batch)
+## 9. Agent plugin integrations
+
+`memvault-cli agents install` now covers all maintained hosts listed in
+§1.6.2, including the native plugin/hook installers below and the Tier 2/3
+hosts in [integrations/README.md](../integrations/README.md). The notes here
+remain the source of truth for each host's capabilities and manual steps.
 
 Beyond the generic MCP configs above, one-command native plugins exist for:
 
@@ -825,8 +891,12 @@ Beyond the generic MCP configs above, one-command native plugins exist for:
   is exactly `memvault-mcp`). On failure the hooks print one diagnostic line to stderr
   instead of failing silently.
 - **OpenCode**: merge the `integrations/opencode/opencode.json` template into
-  your project `opencode.json` (`plugin` points at the absolute path of
-  `integrations/opencode/plugins/memvault.mjs`).
+  your project `opencode.json`. OpenCode 2.x requires `plugins` (plural) and a
+  plugin **directory**; point it at the absolute path of
+  `integrations/opencode/plugins/memvault/`. A single `.mjs` path is ignored
+  by OpenCode 2.x. `memvault-cli agents install` writes the V2 directory and
+  `mcp.servers` shape for you; if an older install left a legacy singular
+  `plugin` key, it is inert under V2 and should be deleted manually.
 - **Codex**: `codex plugin marketplace add dreamor/memvault`, then install
   `memvault@memvault` from the plugin browser (or enable it in the project
   `.codex/config.toml`). This installs the same plugin Claude Code uses; the
@@ -856,7 +926,35 @@ Beyond the generic MCP configs above, one-command native plugins exist for:
   design, exactly as on Claude Code. Details plus a manual
   pre-plugin fallback: `integrations/codex/README.md`.
 - **Gemini CLI**: `gemini extensions install https://github.com/dreamor/memvault`.
+  The extension manifest now launches its bundled `memvault-mcp-launcher`
+  through `${extensionPath}`, so the extension does not depend on the host's
+  login-shell `PATH`.
+- **Antigravity**: `agy plugin install https://github.com/dreamor/memvault`,
+  then `agy plugin enable memvault`. This is a native Antigravity plugin
+  (`.antigravity-plugin/plugin.json`, root `mcp_config.json`, and
+  `rules/AGENTS.md`), not a Gemini extension; `agy plugin import gemini` can
+  migrate an older Gemini extension. Antigravity ignores a repository-root
+  `AGENTS.md` — only the plugin's `rules/` directory is loaded. Because
+  `${PLUGIN_ROOT}` is not expanded in `command`, `mcp_config.json` launches the
+  bundled launcher through `sh`; Windows needs a POSIX shell (for example Git
+  Bash) or a `MEMVAULT_MCP_BIN`-based wrapper.
+- **QwenWork (千问办公)**: `memvault-cli agents install` copies the native plugin
+  tree to `~/.qwenworkcn/plugins-custom/memvault` and merges the host lifecycle
+  hooks. Only the connector toggle is manual; the plugin's `.mcp.json` supplies
+  the MCP server. See §2.3.1 and
+  [`integrations/qwenwork/README.md`](../integrations/qwenwork/README.md).
 - **Cursor / Windsurf / Cline / Continue / Zed / JetBrains / VS Code / Claude
-  Desktop**: paste the matching snippet from `integrations/mcp-clients/`. Each
-  engine distinguishes identity via `MEMVAULT_AGENT_ID` while sharing the same
-  memory store.
+  Desktop**:
+  paste the matching snippet from `integrations/mcp-clients/`. Each engine
+  distinguishes identity via `MEMVAULT_AGENT_ID` while sharing the same memory
+  store. VS Code Copilot uses workspace-root `.mcp.json`, not the deprecated
+  `.vscode/mcp.json`.
+- **Devin**: `memvault-cli agents install` writes `.devin/mcp_config.json` and
+  `.devin/rules/memvault.md` for Devin CLI / Devin Local. Devin Cloud needs a
+  reachable tunnel/LAN/public URL.
+
+The remaining maintained hosts — Qoder, Obsidian, Grok Build, pi, OpenClaw and
+Swival — are covered by `memvault-cli agents install`; their host-specific
+capabilities and manual steps are listed in
+[`integrations/README.md`](../integrations/README.md). Obsidian also has the
+dedicated install section in §4.

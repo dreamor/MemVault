@@ -33,15 +33,22 @@ write_copy cursor.mdc \
 write_copy clinerules.md "### MemVault (auto-generated block — edit memories, not this file)\n\n" ""
 write_copy kiro-steering.md "" "\n"
 write_copy agents-snippet.md \
-    "<!-- Paste this block into AGENTS.md / CLAUDE.md / junie guidelines for\n     hosts with no hooks and no MCP registration. -->\n\n" "\n"
+    "<!-- Paste this block into AGENTS.md / CLAUDE.md / junie guidelines for\n     hosts with no hooks and no MCP registration. -->\n\n" ""
 
 # Qoder reads .qoder/rules/ from the repo root (T3); ship a bare copy there.
 mkdir -p "$ROOT/.qoder/rules"
-{ printf '%s\n' "$BODY"; printf '\n'; } >"$ROOT/.qoder/rules/memvault.md"
+{ printf '%s\n' "$BODY"; } >"$ROOT/.qoder/rules/memvault.md"
+
+# Antigravity ignores a root AGENTS.md and loads only rules/ from the plugin
+# root, so generate the always-on rule inside that directory.
+mkdir -p "$ROOT/rules"
+{ printf '%s\n' "$BODY"; } >"$ROOT/rules/AGENTS.md"
 
 # Batch-3 skill hosts read a repo-root skills/ (Swival `skills add`, generic
-# skill-capable agents) or .openclaw/skills/ (OpenClaw); both are byte-copies
-# of the plugin skills dir, kept in sync and parity-checked in CI.
+# skill-capable agents); `.openclaw/skills/` is a manual convenience copy —
+# OpenClaw does not auto-discover that path (see integrations/README.md).
+# Both are byte-copies of the plugin skills dir, kept in sync and
+# parity-checked in CI.
 mkdir -p "$ROOT/skills" "$ROOT/.openclaw/skills"
 rm -rf "$ROOT"/skills/memvault-* "$ROOT"/.openclaw/skills/memvault-*
 for skill_dir in "$ROOT"/plugins/memvault/skills/memvault-*; do
@@ -79,5 +86,5 @@ cp "$ROOT"/plugins/memvault/hooks/*.sh "$QW_PLUGIN/hooks/"
 cp "$ROOT/plugins/memvault/bin/memvault-mcp-launcher" "$QW_PLUGIN/bin/"
 cp "$ROOT/plugins/memvault/assets/memvault-logo.png" "$QW_PLUGIN/assets/"
 
-printf 'regenerated rule copies in %s (plus .qoder/rules/, skills/, .openclaw/skills/)\n' "$OUT"
+printf 'regenerated rule copies in %s (plus .qoder/rules/, rules/, skills/, .openclaw/skills/)\n' "$OUT"
 printf 'regenerated QwenWork plugin copies in %s\n' "$QW_PLUGIN"

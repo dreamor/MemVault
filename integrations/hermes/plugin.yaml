@@ -1,10 +1,13 @@
 name: memvault
+manifest_version: 1
 version: 0.7.22
 description: Shared memory for AI agents — pre-LLM-call recall injection and
   end-of-session extraction into the review inbox, via the local MemVault
   HTTP backend.
-author:
-  name: dreamor
-  url: https://github.com/dreamor
+author: dreamor
 homepage: https://github.com/dreamor/memvault
 license: MIT
+kind: standalone
+provides_hooks:
+  - pre_llm_call
+  - on_session_end

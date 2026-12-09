@@ -1,5 +1,5 @@
 {
-  "servers": {
+  "mcpServers": {
     "memvault": {
       "type": "stdio",
       "command": "memvault-mcp",
