@@ -450,6 +450,7 @@ Two groups are intentionally not in the table below: the host installation contr
 | `HF_ENDPOINT` | HuggingFace endpoint override for native model downloads (e.g. `https://hf-mirror.com` on CN networks) | (HuggingFace default) |
 | `MEMVAULT_EXTRACT_ASSISTANT` | Proxy-path contextual extraction of agent-produced text: on by default but saved downgraded (`review:required`, lowered confidence — nothing agent-produced is trusted before human review). `off`/`disabled`/`false`/`0` disables extracting from agent responses entirely | (on — downgraded) |
 | `MEMVAULT_STATE_FACT_TTL_DAYS` | Validity window (days) for extracted **state-like** facts (“当前有…待修”, “still needs…”) so transient work state retires instead of staying injectable forever. Applies only to extracted `Fact` memories that match the state-marker heuristic and have no explicit `expires_at`; such rows are tagged `state:transient`. Non-positive/invalid values fall back to the default | `14` |
+| `MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR` | Per-session hourly budget for **automatically inferred** episodes (Stop-hook `outcome --infer` / MCP `infer_outcome`). Once the budget is reached, further auto-inferred outcomes for that session in the same hour are skipped; explicit `record_outcome` calls are never throttled. `0` disables the budget | `5` |
 
 ---
 

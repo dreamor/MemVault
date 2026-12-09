@@ -15,6 +15,17 @@ use crate::outcome_inference::FRICTION_CAUSE_PREFIX;
 use crate::storage::MemoryStore;
 use tracing::{debug, warn};
 
+/// Tag added by the automatic outcome-inference paths (CLI `outcome --infer`
+/// and the MCP `infer_outcome` tool). Only these episodes are throttled; a
+/// caller who explicitly records an outcome is never silently dropped.
+pub const AUTO_INFERRED_TAG: &str = "auto-inferred";
+
+/// A single long-running session can cross the friction threshold on many
+/// successive Stop events and infer a different task each time. Five distinct
+/// automatic episodes per hour is enough context for reflection without
+/// letting one busy session fill the episode table.
+pub const DEFAULT_AUTO_EPISODE_MAX_PER_HOUR: usize = 5;
+
 /// Everything needed to record one task outcome.
 #[derive(Debug, Clone)]
 pub struct OutcomeInput {
@@ -56,6 +67,11 @@ pub struct RecordedOutcome {
     /// request would be appended over and over. Callers must not re-run
     /// downstream reflection/effectiveness on a duplicate.
     pub duplicate_of: Option<String>,
+    /// True when the episode was not written because this session had already
+    /// reached its automatic-episode budget for the current hour. The returned
+    /// `memory`/`duplicate_of` point at the most recent retained episode so
+    /// callers can skip reflection/effectiveness exactly like a duplicate.
+    pub throttled: bool,
 }
 
 /// Human-searchable content for an episode memory: status tag + task, with
@@ -83,6 +99,17 @@ fn episode_tags(input: &OutcomeInput) -> Vec<String> {
         tags.push(tt.clone());
     }
     tags
+}
+
+fn auto_episode_limit_per_hour() -> usize {
+    std::env::var("MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_AUTO_EPISODE_MAX_PER_HOUR)
+}
+
+fn should_throttle_auto_episode(recent: usize, limit: usize) -> bool {
+    limit > 0 && recent >= limit
 }
 
 /// Tag every skill whose trigger matches a failed task's type as
@@ -603,7 +630,51 @@ pub async fn record_outcome(
                 flagged_skills: Vec::new(),
                 skill_draft_id: None,
                 duplicate_of: Some(dup.memory_id.clone()),
+                throttled: false,
             });
+        }
+
+        // A long session may infer a genuinely different task on every Stop.
+        // Session-scoped idempotency above cannot catch those, so cap only
+        // automatic episodes within a rolling hour. Manual recordings carry no
+        // `auto-inferred` tag and remain append-only.
+        if input.tags.iter().any(|tag| tag == AUTO_INFERRED_TAG) {
+            let limit = auto_episode_limit_per_hour();
+            if limit > 0 {
+                let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
+                let mut recent_auto = Vec::new();
+                for episode in &existing {
+                    if episode.occurred_at < cutoff {
+                        break;
+                    }
+                    let memory = store.get(&episode.memory_id).await?;
+                    if memory.tags.iter().any(|tag| tag == AUTO_INFERRED_TAG) {
+                        recent_auto.push((episode.memory_id.clone(), memory));
+                        if should_throttle_auto_episode(recent_auto.len(), limit) {
+                            break;
+                        }
+                    }
+                }
+                if should_throttle_auto_episode(recent_auto.len(), limit)
+                    && let Some((newest_id, newest_memory)) = recent_auto.first()
+                {
+                    warn!(
+                        session_id = %session_id,
+                        limit,
+                        retained_id = %newest_id,
+                        "automatic episode budget reached for this session; skipping"
+                    );
+                    return Ok(RecordedOutcome {
+                        memory: newest_memory.clone(),
+                        embedded: false,
+                        attributed_skill: None,
+                        flagged_skills: Vec::new(),
+                        skill_draft_id: None,
+                        duplicate_of: Some(newest_id.clone()),
+                        throttled: true,
+                    });
+                }
+            }
         }
     }
 
@@ -714,6 +785,7 @@ pub async fn record_outcome(
         flagged_skills,
         skill_draft_id,
         duplicate_of: None,
+        throttled: false,
     })
 }
 
@@ -1403,5 +1475,69 @@ mod tests {
         let second = record_outcome(&store, outcome, None).await.unwrap();
         assert!(second.duplicate_of.is_none());
         assert_ne!(first.memory.id, second.memory.id);
+    }
+
+    #[tokio::test]
+    async fn automatic_episodes_are_throttled_per_session() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut last = None;
+        for i in 0..5 {
+            let mut candidate = input(
+                &format!("investigate service issue {i}"),
+                OutcomeStatus::Partial,
+            );
+            candidate.tags.push(AUTO_INFERRED_TAG.into());
+            let recorded = record_outcome(&store, candidate, None).await.unwrap();
+            assert!(!recorded.throttled);
+            last = Some(recorded.memory.id);
+        }
+
+        let mut sixth = input("investigate service issue 5", OutcomeStatus::Partial);
+        sixth.tags.push(AUTO_INFERRED_TAG.into());
+        let throttled = record_outcome(&store, sixth, None).await.unwrap();
+        assert!(throttled.throttled);
+        assert_eq!(throttled.duplicate_of.as_deref(), last.as_deref());
+        assert_eq!(
+            store
+                .list_episodes(EpisodeFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            5,
+            "the sixth automatic episode within an hour must be suppressed"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_episodes_are_not_throttled_per_session() {
+        let store = SqliteStore::in_memory().unwrap();
+        for i in 0..6 {
+            let recorded = record_outcome(
+                &store,
+                input(&format!("manual task {i}"), OutcomeStatus::Success),
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(
+                !recorded.throttled,
+                "explicit outcomes must never be dropped"
+            );
+        }
+        assert_eq!(
+            store
+                .list_episodes(EpisodeFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            6
+        );
+    }
+
+    #[test]
+    fn zero_episode_budget_disables_throttling() {
+        assert!(!should_throttle_auto_episode(100, 0));
+        assert!(!should_throttle_auto_episode(4, 5));
+        assert!(should_throttle_auto_episode(5, 5));
     }
 }

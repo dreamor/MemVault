@@ -2398,6 +2398,17 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 embedder.as_deref(),
             )
             .await?;
+            if recorded.throttled {
+                println!(
+                    "Automatic episode budget reached for this session (kept {}): {}",
+                    recorded
+                        .duplicate_of
+                        .as_deref()
+                        .unwrap_or(recorded.memory.id.as_str()),
+                    recorded.memory.id
+                );
+                return Ok(());
+            }
             // Session-scoped idempotency: a Stop hook fires once per assistant
             // turn, so re-inferring the same session outcome must not append a
             // duplicate episode (or re-distill its lesson).
@@ -3096,7 +3107,10 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             // counts are summed so the printed report still reflects the
             // whole input, same as before this was split by turn.
             let (outcome, llm_stats) = extract_segments(&segments, llm.as_deref()).await;
-            let extracted = outcome.memories;
+            let mut extracted = outcome.memories;
+            for memory in &mut extracted {
+                memvault_core::extractor::apply_environment_fact_review(memory);
+            }
             // Coverage first: users must see how much of the input was
             // actually covered, not only what was found.
             let cov = &outcome.coverage;
@@ -3143,26 +3157,20 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     let writer =
                         memvault_core::writer::MemoryWriter::new(store.clone(), embedder.clone());
                     for e in extracted {
-                        let state_expiry =
-                            memvault_core::extractor::state_fact_expiry(&e.content, &e.memory_type);
                         let mut mem = Memory::new(
-                            e.memory_type,
-                            e.content,
-                            e.priority,
+                            e.memory_type.clone(),
+                            e.content.clone(),
+                            e.priority.clone(),
                             SourceAgent {
                                 id: agent_id.clone(),
                                 agent_type: "extractor".to_string(),
                                 session_id: session_id.clone(),
                             },
                         );
-                        if let Some(expiry) = state_expiry {
-                            mem.expires_at = Some(expiry);
-                            mem.tags
-                                .push(memvault_core::extractor::STATE_FACT_TAG.to_string());
-                        }
-                        mem.instruction = e.instruction;
-                        mem.tags = e.tags;
+                        mem.instruction = e.instruction.clone();
+                        mem.tags = e.tags.clone();
                         mem.confidence = e.confidence;
+                        memvault_core::extractor::apply_fact_validity(&e, &mut mem);
                         mem.human_reviewed = approve;
                         mem.friction_evidence = friction
                             .as_ref()
@@ -3724,10 +3732,11 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
 
                 let mut saved_count = 0usize;
                 let mut duplicate_count = 0usize;
-                for extracted in extraction.memories {
+                for mut extracted in extraction.memories {
+                    memvault_core::extractor::apply_environment_fact_review(&mut extracted);
                     let mut mem = Memory::new(
-                        extracted.memory_type,
-                        extracted.content,
+                        extracted.memory_type.clone(),
+                        extracted.content.clone(),
                         // Trust boundary: every import-agent path (files or
                         // pasted text) lands at REFERENCE, never MUST —
                         // consistent regardless of what the extractor itself
@@ -3739,9 +3748,10 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                             session_id: None,
                         },
                     );
-                    mem.instruction = extracted.instruction;
-                    mem.tags = extracted.tags;
+                    mem.instruction = extracted.instruction.clone();
+                    mem.tags = extracted.tags.clone();
                     mem.confidence = extracted.confidence;
+                    memvault_core::extractor::apply_fact_validity(&extracted, &mut mem);
                     // Without --approve this is still an unreviewed import:
                     // `ai_generated=false` makes `is_trusted()` accept it
                     // immediately and bypasses MEMVAULT_INJECT_REQUIRE_REVIEW.

@@ -654,6 +654,7 @@ async fn record_outcome(
     // lesson is not distilled or judged a second time.
     let duplicate_of = recorded.duplicate_of.clone();
     let is_duplicate = duplicate_of.is_some();
+    let throttled = recorded.throttled;
     let llm = state.llm_extractor.get().await;
 
     // Reflection is best-effort: a failed lesson must not lose the outcome.
@@ -711,6 +712,7 @@ async fn record_outcome(
         "outcome": recorded.memory.content,
         "embedded": recorded.embedded,
         "duplicate_of": duplicate_of,
+        "throttled": throttled,
         "lesson": lesson_json,
         "effectiveness_judged": effectiveness_judged,
         "flagged_skills": recorded.flagged_skills,

@@ -117,6 +117,16 @@ pub const DEFAULT_STATE_FACT_TTL_DAYS: i64 = 14;
 /// Tag applied to facts given a validity window, so audits can find them.
 pub const STATE_FACT_TAG: &str = "state:transient";
 
+/// Tag applied to facts about the local machine/toolchain (installed CLI,
+/// PATH, local version) rather than durable user knowledge. These are useful
+/// observations, but a user's statement about their environment can be stale
+/// or describe only one machine, so they must be reviewed before they can ever
+/// bind an agent as trusted context.
+pub const ENVIRONMENT_FACT_TAG: &str = "env:state";
+
+/// Provenance marker shared by extracted memories that need human review.
+pub const REVIEW_REQUIRED_TAG: &str = "review:required";
+
 const STATE_FACT_MARKERS: &[&str] = &[
     "待修",
     "待办",
@@ -154,6 +164,84 @@ pub fn is_state_like_fact(content: &str) -> bool {
     STATE_FACT_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
+}
+
+const ENVIRONMENT_ANCHORS: &[&str] = &[
+    "local environment",
+    "local env",
+    "local machine",
+    "this machine",
+    "on this machine",
+    "user's machine",
+    "user machine",
+    "本机",
+    "本地环境",
+    "本地机器",
+    "当前环境",
+    "这台机器",
+    "这台电脑",
+];
+
+const ENVIRONMENT_STATE_MARKERS: &[&str] = &[
+    "installed",
+    "not installed",
+    "does not have",
+    "doesn't have",
+    "has no",
+    "path",
+    "version",
+    "安装",
+    "未安装",
+    "没装",
+    "装了",
+    "路径",
+    "版本",
+    "不存在",
+    "没有",
+];
+
+const CLI_MARKERS: &[&str] = &["cli", "command line", "command-line", "命令行"];
+
+/// Whether a fact is about the user's local machine/toolchain rather than a
+/// durable preference or project rule. Deliberately narrow: either the text
+/// names a local machine *and* an environment-state marker, or it talks about a
+/// CLI installation. A bare mention of a CLI/version is not enough.
+pub fn is_environment_fact(content: &str) -> bool {
+    let lower = content.to_lowercase();
+    let names_machine = ENVIRONMENT_ANCHORS
+        .iter()
+        .any(|marker| lower.contains(marker));
+    let machine_state = names_machine
+        && ENVIRONMENT_STATE_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker));
+    let cli_state = CLI_MARKERS.iter().any(|marker| lower.contains(marker))
+        && ENVIRONMENT_STATE_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker));
+    machine_state || cli_state
+}
+
+/// Mark a user-asserted environment fact for review instead of treating it as
+/// durable global truth. The memory is still saved — the assertion is useful —
+/// but it carries `env:state` + `review:required` and a confidence discount so
+/// it cannot silently bind a future agent before a human confirms it.
+pub fn apply_environment_fact_review(extracted: &mut ExtractedMemory) {
+    if extracted.memory_type != MemoryType::Fact || !is_environment_fact(&extracted.content) {
+        return;
+    }
+    let mut changed = false;
+    if !extracted.tags.iter().any(|tag| tag == ENVIRONMENT_FACT_TAG) {
+        extracted.tags.push(ENVIRONMENT_FACT_TAG.to_string());
+        changed = true;
+    }
+    if !extracted.tags.iter().any(|tag| tag == REVIEW_REQUIRED_TAG) {
+        extracted.tags.push(REVIEW_REQUIRED_TAG.to_string());
+        changed = true;
+    }
+    if changed {
+        extracted.confidence *= 0.9;
+    }
 }
 
 fn state_fact_ttl_days() -> i64 {
@@ -769,6 +857,57 @@ mod tests {
         );
         apply_fact_validity(&durable, &mut durable_memory);
         assert!(durable_memory.expires_at.is_none());
+    }
+
+    #[test]
+    fn environment_fact_predicate_is_narrow() {
+        assert!(is_environment_fact(
+            "The user's local environment does not have the Codex CLI installed"
+        ));
+        assert!(is_environment_fact("用户本机没有安装 Codex CLI"));
+        assert!(is_environment_fact(
+            "Codex CLI is installed on this machine"
+        ));
+        assert!(!is_environment_fact("用户偏好使用 Rust 重写脚本"));
+        assert!(!is_environment_fact(
+            "The project ships a CLI with a stable command surface"
+        ));
+    }
+
+    #[test]
+    fn environment_facts_are_marked_for_review_without_rejecting_them() {
+        let mut fact = ExtractedMemory {
+            content: "The user's local environment does not have the Codex CLI installed".into(),
+            instruction: None,
+            memory_type: MemoryType::Fact,
+            priority: Priority::Reference,
+            tags: vec!["general".into()],
+            confidence: 0.9,
+        };
+        apply_environment_fact_review(&mut fact);
+        assert!(fact.tags.iter().any(|tag| tag == ENVIRONMENT_FACT_TAG));
+        assert!(fact.tags.iter().any(|tag| tag == REVIEW_REQUIRED_TAG));
+        assert!((fact.confidence - 0.81).abs() < 1e-9);
+
+        // Applying twice must not discount confidence twice.
+        apply_environment_fact_review(&mut fact);
+        assert!((fact.confidence - 0.81).abs() < 1e-9);
+
+        let mut preference = ExtractedMemory {
+            content: "The user's local environment does not have the Codex CLI installed".into(),
+            memory_type: MemoryType::Preference,
+            tags: Vec::new(),
+            confidence: 0.9,
+            ..fact.clone()
+        };
+        apply_environment_fact_review(&mut preference);
+        assert!(
+            !preference
+                .tags
+                .iter()
+                .any(|tag| tag == ENVIRONMENT_FACT_TAG)
+        );
+        assert!((preference.confidence - 0.9).abs() < 1e-9);
     }
 
     #[test]
