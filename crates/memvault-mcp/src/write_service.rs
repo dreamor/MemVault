@@ -13,6 +13,7 @@ use memvault_core::facts::{
     FactAssertion, FactCardinality, FactWriteContext, FactWriteMode, FactWriteOutcome,
     FactWriteResult,
 };
+use memvault_core::lenient;
 use memvault_core::llm_extractor::LazyLlmExtractor;
 use memvault_core::models::{Memory, MemoryType, SourceAgent};
 use memvault_core::router::MemoryRouter;
@@ -31,6 +32,7 @@ pub struct FactAssertionInput {
     pub value: String,
     pub source_namespace: String,
     /// Comparable ordinal within this producer/source stream (not a timestamp).
+    #[serde(deserialize_with = "lenient::number")]
     pub source_order: u64,
     pub cardinality: FactCardinalityInput,
 }
