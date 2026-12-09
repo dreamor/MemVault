@@ -17,15 +17,6 @@ use super::plan::{ArrayMode, InstallPlan, InstallStep};
 pub(super) fn adapters() -> Vec<Adapter> {
     vec![
         Adapter::new(
-            "windsurf",
-            "Windsurf",
-            "merge ~/.codeium/windsurf/mcp_config.json",
-            Automation::Auto,
-            detect_windsurf,
-            plan_windsurf,
-            verify_windsurf,
-        ),
-        Adapter::new(
             "cline",
             "Cline / Roo Code",
             "merge VS Code cline_mcp_settings.json",
@@ -200,46 +191,6 @@ fn app_data_dir(ctx: &InstallContext, app: &str) -> PathBuf {
     } else {
         ctx.home.join(".config").join(app)
     }
-}
-
-// ────────────────────────────── Windsurf ──────────────────────────────
-
-fn windsurf_config(ctx: &InstallContext) -> PathBuf {
-    ctx.home
-        .join(".codeium")
-        .join("windsurf")
-        .join("mcp_config.json")
-}
-
-fn detect_windsurf(ctx: &InstallContext) -> bool {
-    detect::path_has_dir(&ctx.home, ".codeium/windsurf") || command_exists("windsurf")
-}
-
-fn plan_windsurf(ctx: &InstallContext) -> Result<InstallPlan> {
-    Ok(InstallPlan::new(
-        "windsurf",
-        "Windsurf",
-        vec![
-            InstallStep::MergeJson {
-                label: "合并 Windsurf MCP 配置".into(),
-                path: windsurf_config(ctx),
-                patch: mcp_patch("mcpServers", &ctx.mcp_command(), "windsurf"),
-                array_mode: ArrayMode::Replace,
-            },
-            manual(
-                "重新加载",
-                "在 Windsurf 中重新加载 MCP 设置，确认 memvault 已连接",
-            ),
-        ],
-    ))
-}
-
-fn verify_windsurf(ctx: &InstallContext) -> VerifyResult {
-    verify_config_pointer(
-        &windsurf_config(ctx),
-        "/mcpServers/memvault",
-        "Windsurf 配置",
-    )
 }
 
 // ─────────────────────────── Cline / Roo Code ─────────────────────────
