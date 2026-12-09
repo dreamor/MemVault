@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.22] - 2026-12-09
+
 ### Fixed
 
 - Transcript outcome inference now refuses annotation-only feedback,
