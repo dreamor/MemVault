@@ -1512,6 +1512,19 @@ and restorable with `restore --history-id`; permanent erasure is §9.5's
 `forget`. `00-Inbox/` is an Obsidian-side projection on the markdown backend,
 not a staging area every write passes through.
 
+Two extraction-side guards keep auto-learning from turning observations into
+standing truth. First, a fact about the user's local machine or toolchain
+(“the Codex CLI is not installed”, “本机没有安装…”, PATH/version statements)
+keeps its fact type but is tagged `env:state` + `review:required` and has its
+confidence discounted by 10%. It remains reviewable rather than being rejected,
+but it cannot bind a future agent until a human confirms it; a later probe or
+user correction can supersede it. Second, an episode inferred automatically
+(`auto-inferred` tag) is limited per host session to
+`MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR` (default 5, `0` disables) within a rolling
+hour. Session-scoped idempotency still runs first, so a re-inference of the same
+request returns the original episode; only genuinely new inferred outcomes are
+throttled. Explicit `record_outcome` calls are never capped.
+
 REST/MCP direct saves and extraction with `auto_save=true` share
 `memvault-mcp::write_service`: candidate preflight, bounded lazy-provider
 readiness, `MemoryWriter::save`, persisted-outcome vector diagnostics, and

@@ -2205,3 +2205,45 @@ async fn phase3_reviewing_managed_fact_suspends_guard_before_later_resolve() {
     assert_eq!(result["id"], id);
     assert_eq!(f.store.list(None, 10, 0).await.unwrap().len(), 1);
 }
+
+#[test]
+fn extraction_memories_marks_environment_facts_for_review() {
+    let source = SourceAgent {
+        id: "test".into(),
+        agent_type: "extractor".into(),
+        session_id: None,
+    };
+    let extracted = vec![memvault_core::extractor::ExtractedMemory {
+        content: "The user's local environment does not have the Codex CLI installed".into(),
+        instruction: None,
+        memory_type: MemoryType::Fact,
+        priority: memvault_core::models::Priority::Reference,
+        tags: vec!["general".into()],
+        confidence: 0.9,
+    }];
+
+    let memories = extraction_memories(
+        &extracted,
+        &source,
+        "llm",
+        None,
+        None,
+        memvault_core::facts::FactWriteMode::Preserve,
+    )
+    .unwrap();
+    assert_eq!(memories.len(), 1);
+    let memory = &memories[0];
+    assert_eq!(memory.memory_type, MemoryType::Fact);
+    assert!(
+        memory
+            .tags
+            .contains(&memvault_core::extractor::ENVIRONMENT_FACT_TAG.to_string())
+    );
+    assert!(
+        memory
+            .tags
+            .contains(&memvault_core::extractor::REVIEW_REQUIRED_TAG.to_string())
+    );
+    assert!(memory.tags.contains(&"method:llm".to_string()));
+    assert!((memory.confidence - 0.81).abs() < 1e-9);
+}
