@@ -74,8 +74,8 @@ are reported as **manual** — do not mark the install complete until those are
 done. Use `memvault-cli agents list` to inspect automation levels and
 `memvault-cli agents verify <id>` to re-check.
 
-The picker also covers hosts beyond the native plugin rows below: Windsurf,
-Cline/Roo Code, Continue, Zed, JetBrains AI/Junie, QwenWork, Qoder, DeepSeek
+The picker also covers hosts beyond the native plugin rows below: Cline/Roo
+Code, Continue, Zed, JetBrains AI/Junie, QwenWork, Qoder, DeepSeek
 Harness (dsh), Obsidian, Grok Build, pi, Hermes Agent, OpenClaw, Swival and
 Devin. Host-specific GUI steps (connector toggles, IDE settings, hook trust)
 are returned as **manual** and must be completed before marking the install
@@ -191,8 +191,8 @@ The hooks detect QwenWork on their own (`qwenwork` agent id); pass
 not change a call's default `agent_id` (`unknown`). Details:
 [integrations/qwenwork/README.md](../integrations/qwenwork/README.md).
 
-**Any other MCP client** (Claude Desktop, Cursor, Windsurf, Cline/Roo,
-Continue, Zed, JetBrains/Junie, VS Code Copilot Chat) — merge this object into
+**Any other MCP client** (Claude Desktop, Cursor, Cline/Roo, Continue, Zed,
+JetBrains/Junie, VS Code Copilot Chat) — merge this object into
 the host's MCP config, with an **absolute** path to `memvault-mcp`:
 
 ```json

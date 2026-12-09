@@ -113,12 +113,16 @@ pub fn builtin_fingerprints() -> Vec<AgentFingerprint> {
             },
         },
         AgentFingerprint {
+            // Legacy identity only: Windsurf is now part of Devin Desktop and
+            // no longer has a standalone installer/snippet. Keep matching the
+            // old agent_id so existing sessions do not fall back to `default`
+            // and silently lose project-scoped memories.
             id_patterns: vec!["windsurf".into(), "codeium".into()],
             client_info_patterns: vec!["Windsurf".into(), "Codeium".into()],
             profile: AgentProfile {
                 id: "windsurf".into(),
                 agent_type: "code-ide".into(),
-                description: "Windsurf / Codeium".into(),
+                description: "Windsurf / Codeium (legacy; Devin Desktop)".into(),
                 inject_rules: InjectRules {
                     max_memories: 6,
                     token_budget: 1200,
