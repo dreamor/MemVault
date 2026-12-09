@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP tool calls no longer fail when a host bridge stringifies numeric
+  arguments. Some hosts (observed with QwenWork/千问办公) send every JSON
+  number in `arguments` as a string — `top_k: 3` arrives as `"3"` — while the
+  advertised schema still says `integer`, so serde rejected the whole call
+  with `invalid type: string "3", expected usize` and any optional numeric
+  argument (`top_k`, `limit`, `min_score`, `confidence`, `before_days`,
+  `min_l1`/`min_l2`, `retry_hits`/`rejection_hits`/`correction_hits`,
+  `source_order`) became unusable. Those fields now accept a number or a
+  numeric string via `memvault_core::lenient`, in both `memvault-mcp` and
+  `memvault-proxy`. Non-numeric strings still error, `null`/absent still mean
+  "unset", and the generated input schemas are unchanged.
+
 ## [0.7.22] - 2026-12-09
 
 ### Fixed

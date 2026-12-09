@@ -14,6 +14,7 @@ use uuid::Uuid;
 use memvault_core::compliance::{ComplianceStatus, ComplianceStore};
 use memvault_core::embedding::{EMBED_WRITE_WAIT, LazyEmbedder};
 use memvault_core::hybrid::HybridMerger;
+use memvault_core::lenient;
 use memvault_core::models::*;
 use memvault_core::promote::{PromoteConfig, Promoter};
 use memvault_core::router::MemoryRouter;
@@ -47,7 +48,7 @@ pub struct SaveMemoryParams {
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
     /// Confidence score (0.0 to 1.0)
-    #[serde(default = "default_confidence")]
+    #[serde(default = "default_confidence", deserialize_with = "lenient::number")]
     pub confidence: f64,
     /// Memory layer: L0 (raw), L1 (atom), L2 (scenario), L3 (persona). Auto-assigned if omitted.
     pub layer: Option<String>,
@@ -83,7 +84,7 @@ pub struct SearchMemoryParams {
     pub query: String,
     #[serde(default = "default_mode")]
     pub mode: String,
-    #[serde(default = "default_top_k")]
+    #[serde(default = "default_top_k", deserialize_with = "lenient::number")]
     pub top_k: usize,
     /// Filter by namespace
     pub namespace: Option<String>,
@@ -141,7 +142,7 @@ pub struct ComplianceReportItem {
 pub struct GetComplianceReportParams {
     pub inject_session_id: Option<String>,
     pub agent_id: Option<String>,
-    #[serde(default = "default_limit")]
+    #[serde(default = "default_limit", deserialize_with = "lenient::number")]
     pub limit: usize,
     /// API key for agent authentication (required if agent has a registered key)
     pub api_key: Option<String>,
@@ -180,11 +181,11 @@ pub struct OutcomeEvidenceParams {
     /// Absent always skips inference — there is nothing to anchor an
     /// episode to.
     pub task: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub retry_hits: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub rejection_hits: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub correction_hits: u32,
     /// "unresolved_tool_error" | "unresolved_correction" | "resolved" (default)
     #[serde(default)]
@@ -211,7 +212,9 @@ pub struct InferOutcomeParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunPromoteParams {
     pub namespace: Option<String>,
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub min_l1: Option<usize>,
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub min_l2: Option<usize>,
     /// ID of the requesting agent (default: proxy-client)
     #[serde(default = "default_agent_id")]
@@ -252,7 +255,7 @@ pub struct ConfirmReadParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListInboxParams {
     pub namespace: Option<String>,
-    #[serde(default = "default_inbox_limit")]
+    #[serde(default = "default_inbox_limit", deserialize_with = "lenient::number")]
     pub limit: usize,
     /// ID of the requesting agent (default: proxy-client)
     #[serde(default = "default_agent_id")]
@@ -3461,5 +3464,70 @@ mod tests {
         assert!(episode_mem.tags.contains(&"auto-inferred".to_string()));
         assert!(episode_mem.tags.contains(&"inferred:rule".to_string()));
         assert!(!episode_mem.human_reviewed);
+    }
+}
+
+/// Same host-bridge tolerance as `memvault-mcp`: a bridge that stringifies
+/// every JSON number must not fail the whole proxy tool call, while the
+/// advertised schema keeps saying `integer`/`number`.
+#[cfg(test)]
+mod lenient_param_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+        serde_json::from_value(value).expect("params must deserialize")
+    }
+
+    #[test]
+    fn numeric_params_accept_stringified_and_plain_numbers() {
+        let search: SearchMemoryParams = parse(json!({"query": "hooks", "top_k": "3"}));
+        assert_eq!(search.top_k, 3);
+        assert_eq!(
+            parse::<SearchMemoryParams>(json!({"query": "hooks", "top_k": 3})).top_k,
+            3
+        );
+
+        let save: SaveMemoryParams = parse(json!({"content": "c", "confidence": "0.9"}));
+        assert_eq!(save.confidence, 0.9);
+
+        let evidence: OutcomeEvidenceParams = parse(json!({
+            "retry_hits": "2", "rejection_hits": "1", "correction_hits": "0"
+        }));
+        assert_eq!(evidence.retry_hits, 2);
+        assert_eq!(evidence.rejection_hits, 1);
+        assert_eq!(evidence.correction_hits, 0);
+
+        let promote: RunPromoteParams = parse(json!({"min_l1": "3", "min_l2": "2"}));
+        assert_eq!(promote.min_l1, Some(3));
+        assert_eq!(promote.min_l2, Some(2));
+
+        let inbox: ListInboxParams = parse(json!({"limit": "2"}));
+        assert_eq!(inbox.limit, 2);
+
+        let compliance: GetComplianceReportParams = parse(json!({"limit": "5"}));
+        assert_eq!(compliance.limit, 5);
+    }
+
+    #[test]
+    fn numeric_params_keep_defaults_and_reject_non_numbers() {
+        let search: SearchMemoryParams = parse(json!({"query": "hooks"}));
+        assert_eq!(search.top_k, 10);
+        assert_eq!(parse::<ListInboxParams>(json!({})).limit, 20);
+
+        assert!(
+            serde_json::from_value::<SearchMemoryParams>(json!({"query": "x", "top_k": "many"}))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<RunPromoteParams>(json!({"min_l1": "three"})).is_err());
+    }
+
+    #[test]
+    fn schemas_still_advertise_numeric_types() {
+        let search = serde_json::to_value(schemars::schema_for!(SearchMemoryParams)).unwrap();
+        assert_eq!(search["properties"]["top_k"]["type"], "integer");
+
+        let inbox = serde_json::to_value(schemars::schema_for!(ListInboxParams)).unwrap();
+        assert_eq!(inbox["properties"]["limit"]["type"], "integer");
     }
 }

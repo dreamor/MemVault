@@ -23,6 +23,7 @@ use memvault_core::embedding::{EMBED_WRITE_WAIT, LazyEmbedder};
 use memvault_core::error::MemVaultError;
 use memvault_core::forget::{ForgetConfig, ForgetCriteria, ForgetManager, ForgetOptions};
 use memvault_core::hybrid::HybridMerger;
+use memvault_core::lenient;
 use memvault_core::llm_extractor::{LazyLlmExtractor, LlmExtractor};
 use memvault_core::models::*;
 use memvault_core::promote::{PromoteConfig, Promoter};
@@ -90,7 +91,7 @@ pub struct SaveMemoryParams {
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
     /// Confidence score (0.0 to 1.0)
-    #[serde(default = "default_confidence")]
+    #[serde(default = "default_confidence", deserialize_with = "lenient::number")]
     pub confidence: f64,
     /// Memory layer: L0 (raw), L1 (atom), L2 (scenario), L3 (persona). Auto-assigned if omitted.
     pub layer: Option<String>,
@@ -345,14 +346,14 @@ pub struct OutcomeEvidenceParams {
     pub task: Option<String>,
     /// Count of consecutive-tool-call-error retry streaks observed (a
     /// single error does not count; a success resets the streak).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub retry_hits: u32,
     /// Count of tool-call rejection phrases observed.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub rejection_hits: u32,
     /// Count of user correction/interruption turns observed (not counting
     /// the opening prompt).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub correction_hits: u32,
     /// How the session's last recognized event looked: "unresolved_tool_error"
     /// | "unresolved_correction" | "resolved" (default when absent/unrecognized)
@@ -401,7 +402,7 @@ pub struct SearchMemoryParams {
     #[serde(default = "default_search_mode")]
     pub mode: String,
     /// Maximum number of results to return
-    #[serde(default = "default_top_k")]
+    #[serde(default = "default_top_k", deserialize_with = "lenient::number")]
     pub top_k: usize,
     /// Filter by namespace
     pub namespace: Option<String>,
@@ -424,7 +425,7 @@ pub struct SearchMemoryParams {
     /// threshold. Unset = return the full top_k regardless of score, the
     /// pre-existing behavior. Lets callers distinguish "no confident match"
     /// (empty result) from "weak matches padded to top_k".
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub min_score: Option<f64>,
     /// **Point-in-time query (valid-time).** RFC3339 timestamp, e.g.
     /// `2026-08-01T00:00:00Z`. Restricts results to memories that were in
@@ -605,6 +606,7 @@ pub struct ForgetMemoryParams {
     /// Bulk: memory type (preference, fact, episode, entity, skill)
     pub memory_type: Option<String>,
     /// Bulk: not updated in this many days
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub before_days: Option<i64>,
     /// Explicit override to include Priority::Must memories (otherwise
     /// excluded by default)
@@ -724,7 +726,7 @@ pub struct ListInboxParams {
     /// Filter by namespace
     pub namespace: Option<String>,
     /// Maximum number of results to return
-    #[serde(default = "default_inbox_limit")]
+    #[serde(default = "default_inbox_limit", deserialize_with = "lenient::number")]
     pub limit: usize,
     /// ID of the requesting agent
     #[serde(default = "default_agent_id")]
@@ -742,8 +744,10 @@ pub struct RunPromoteParams {
     /// Namespace to scan (currently the promote pipeline scans all namespaces)
     pub namespace: Option<String>,
     /// Minimum L1 memories to consolidate into L2 (default: 3)
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub min_l1: Option<usize>,
     /// Minimum L2 memories to promote to L3 (default: 2)
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub min_l2: Option<usize>,
     /// ID of the requesting agent
     #[serde(default = "default_agent_id")]
@@ -769,6 +773,7 @@ pub struct AddEvidenceParams {
     /// (required for sourced_from).
     pub source: Option<String>,
     /// Evidence confidence, 0.0-1.0 (default 0.8).
+    #[serde(default, deserialize_with = "lenient::option_number")]
     pub confidence: Option<f64>,
     /// ID of the requesting agent
     #[serde(default = "default_agent_id")]
@@ -816,7 +821,10 @@ pub struct GetComplianceReportParams {
     /// Filter aggregate summary by agent
     pub agent_id: Option<String>,
     /// Maximum number of recent sessions in the aggregate summary (default: 10)
-    #[serde(default = "default_compliance_limit")]
+    #[serde(
+        default = "default_compliance_limit",
+        deserialize_with = "lenient::number"
+    )]
     pub limit: usize,
     /// API key for agent authentication (required if agent has a registered key)
     pub api_key: Option<String>,
@@ -827,7 +835,10 @@ pub struct GetEffectivenessReportParams {
     /// Filter by agent
     pub agent_id: Option<String>,
     /// Maximum number of recent judgments in the summary (default: 10)
-    #[serde(default = "default_compliance_limit")]
+    #[serde(
+        default = "default_compliance_limit",
+        deserialize_with = "lenient::number"
+    )]
     pub limit: usize,
     /// API key for agent authentication (required if agent has a registered key)
     pub api_key: Option<String>,
@@ -7578,5 +7589,154 @@ agents:
         let router = result.expect("an existing registry file must load successfully");
         let profile = router.get_agent_profile("yaml-agent");
         assert_eq!(profile.inject_rules.max_memories, 3);
+    }
+}
+
+/// Hosts whose MCP bridge stringifies every JSON number (`top_k: 3` arriving
+/// as `"3"`) must not lose the whole call: these tests pin the lenient numeric
+/// behavior of every numeric tool parameter, and pin that the advertised
+/// schema still says `integer`/`number` so well-behaved hosts are unaffected.
+#[cfg(test)]
+mod lenient_param_tests {
+    use super::*;
+    use crate::write_service::FactAssertionInput;
+    use serde_json::json;
+
+    fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+        serde_json::from_value(value).expect("params must deserialize")
+    }
+
+    #[test]
+    fn search_params_accept_stringified_and_plain_numbers() {
+        let stringified: SearchMemoryParams =
+            parse(json!({"query": "hooks", "top_k": "3", "min_score": "0.5"}));
+        assert_eq!(stringified.top_k, 3);
+        assert_eq!(stringified.min_score, Some(0.5));
+
+        let plain: SearchMemoryParams =
+            parse(json!({"query": "hooks", "top_k": 3, "min_score": 0.5}));
+        assert_eq!(plain.top_k, 3);
+        assert_eq!(plain.min_score, Some(0.5));
+    }
+
+    #[test]
+    fn search_params_keep_defaults_when_numbers_are_omitted() {
+        let params: SearchMemoryParams = parse(json!({"query": "hooks"}));
+        assert_eq!(params.top_k, 10);
+        assert_eq!(params.min_score, None);
+    }
+
+    #[test]
+    fn search_params_still_reject_non_numeric_strings() {
+        assert!(
+            serde_json::from_value::<SearchMemoryParams>(json!({"query": "x", "top_k": "many"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SearchMemoryParams>(
+                json!({"query": "x", "min_score": "high"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn remaining_numeric_params_accept_stringified_numbers() {
+        let save: SaveMemoryParams = parse(json!({"content": "c", "confidence": "0.9"}));
+        assert_eq!(save.confidence, 0.9);
+
+        let evidence: OutcomeEvidenceParams = parse(json!({
+            "retry_hits": "2", "rejection_hits": "1", "correction_hits": "0"
+        }));
+        assert_eq!(evidence.retry_hits, 2);
+        assert_eq!(evidence.rejection_hits, 1);
+        assert_eq!(evidence.correction_hits, 0);
+
+        let forget: ForgetMemoryParams = parse(json!({"before_days": "30"}));
+        assert_eq!(forget.before_days, Some(30));
+
+        let inbox: ListInboxParams = parse(json!({"limit": "2"}));
+        assert_eq!(inbox.limit, 2);
+
+        let promote: RunPromoteParams = parse(json!({"min_l1": "3", "min_l2": "2"}));
+        assert_eq!(promote.min_l1, Some(3));
+        assert_eq!(promote.min_l2, Some(2));
+
+        let evidence_add: AddEvidenceParams = parse(json!({
+            "memory_id": "mem_1", "relation": "supports", "confidence": "0.7"
+        }));
+        assert_eq!(evidence_add.confidence, Some(0.7));
+
+        let compliance: GetComplianceReportParams = parse(json!({"limit": "5"}));
+        assert_eq!(compliance.limit, 5);
+
+        let effectiveness: GetEffectivenessReportParams = parse(json!({"limit": "5"}));
+        assert_eq!(effectiveness.limit, 5);
+
+        let assertion: FactAssertionInput = parse(json!({
+            "key": "k", "value": "v", "source_namespace": "ns",
+            "source_order": "7", "cardinality": "single"
+        }));
+        assert_eq!(assertion.source_order, 7);
+    }
+
+    #[test]
+    fn optional_numeric_params_stay_none_when_absent_or_null() {
+        let promote: RunPromoteParams = parse(json!({"min_l1": null, "min_l2": null}));
+        assert_eq!(promote.min_l1, None);
+        assert_eq!(promote.min_l2, None);
+
+        let forget: ForgetMemoryParams = parse(json!({}));
+        assert_eq!(forget.before_days, None);
+    }
+
+    /// The leniency must not leak into the contract hosts validate against —
+    /// a stringified number is a host bug we tolerate, not one we advertise.
+    #[test]
+    fn schemas_still_advertise_numeric_types() {
+        let search = serde_json::to_value(schemars::schema_for!(SearchMemoryParams)).unwrap();
+        assert_eq!(search["properties"]["top_k"]["type"], "integer");
+        assert!(
+            search["properties"]["min_score"]["type"]
+                .to_string()
+                .contains("number"),
+            "min_score must stay numeric in the schema: {}",
+            search["properties"]["min_score"]
+        );
+
+        let inbox = serde_json::to_value(schemars::schema_for!(ListInboxParams)).unwrap();
+        assert_eq!(inbox["properties"]["limit"]["type"], "integer");
+    }
+
+    /// The `#[serde(default)]` that `option_number` requires must not make an
+    /// optional argument mandatory — hosts validate against this list.
+    #[test]
+    fn optional_numeric_params_stay_out_of_required() {
+        for (name, schema) in [
+            (
+                "search",
+                serde_json::to_value(schemars::schema_for!(SearchMemoryParams)).unwrap(),
+            ),
+            (
+                "promote",
+                serde_json::to_value(schemars::schema_for!(RunPromoteParams)).unwrap(),
+            ),
+            (
+                "forget",
+                serde_json::to_value(schemars::schema_for!(ForgetMemoryParams)).unwrap(),
+            ),
+            (
+                "add_evidence",
+                serde_json::to_value(schemars::schema_for!(AddEvidenceParams)).unwrap(),
+            ),
+        ] {
+            let required = schema["required"].as_array().cloned().unwrap_or_default();
+            for field in ["min_score", "min_l1", "min_l2", "before_days", "confidence"] {
+                assert!(
+                    !required.iter().any(|value| value == field),
+                    "{name}.{field} must stay optional, required={required:?}"
+                );
+            }
+        }
     }
 }
