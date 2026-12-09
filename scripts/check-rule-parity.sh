@@ -15,7 +15,7 @@ body=$(sed -n '/memvault:canonical-begin/,/memvault:canonical-end/p' "$CANONICAL
 status=0
 for copy in integrations/rules/cursor.mdc integrations/rules/clinerules.md \
     integrations/rules/kiro-steering.md integrations/rules/agents-snippet.md \
-    .qoder/rules/memvault.md; do
+    .qoder/rules/memvault.md rules/AGENTS.md; do
     path="$ROOT/$copy"
     if [ ! -f "$path" ]; then
         echo "missing copy: $copy"

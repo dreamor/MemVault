@@ -1,5 +1,5 @@
-// Offline contract tests: fetch and the host client are mocked; no backend,
-// extractor, model, or memory store is used.
+// Offline contract tests for the OpenCode V2 plugin: fetch and the host client
+// are mocked; no backend, extractor, model, or memory store is used.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -53,32 +53,117 @@ function fakeBackend(t, handler, env = {}) {
 // Actor config is captured at module load; reload it like the host would.
 async function loadPlugin() {
   moduleCounter += 1;
-  return import(`./memvault.mjs?test=${moduleCounter}`);
+  return import(`./index.js?test=${moduleCounter}`);
 }
 
 function jsonResponse(data) {
   return { ok: true, data };
 }
 
-async function runIdle(plugin) {
-  await plugin.event({
-    event: { type: "session.idle", properties: { sessionID: "session-1" } },
-  });
-}
-
-function fakeClient(text) {
+// Minimal stand-in for OpenCode's V2 event domain: an async iterable backed by
+// a queue, so a test can emit `session.idle` exactly like the host does.
+function eventBus() {
+  const queue = [];
+  let wake = null;
+  let closed = false;
+  const notify = () => {
+    if (wake) {
+      const resolve = wake;
+      wake = null;
+      resolve();
+    }
+  };
   return {
-    session: {
-      messages: async () => ({ data: [{ parts: [{ type: "text", text }] }] }),
+    emit(event) {
+      queue.push(event);
+      notify();
+    },
+    close() {
+      closed = true;
+      notify();
+    },
+    async *subscribe(options = {}) {
+      while (!closed && !options.signal?.aborted) {
+        if (queue.length === 0) {
+          await new Promise((resolve) => {
+            wake = resolve;
+          });
+          continue;
+        }
+        yield queue.shift();
+      }
     },
   };
+}
+
+function fakeHost(options = {}) {
+  const hooks = new Map();
+  const bus = eventBus();
+  let messages = options.messages ?? [];
+  const ctx = {
+    session: {
+      hook: async (name, callback) => {
+        hooks.set(name, callback);
+        return {
+          dispose: async () => {
+            hooks.delete(name);
+          },
+        };
+      },
+      context: async () => messages,
+    },
+    event: {
+      subscribe: (subscribeOptions) => bus.subscribe(subscribeOptions),
+    },
+  };
+  return {
+    ctx,
+    hooks,
+    bus,
+    setMessages(next) {
+      messages = next;
+    },
+  };
+}
+
+async function start(t, options = {}) {
+  const host = fakeHost(options);
+  const { default: plugin } = await loadPlugin();
+  assert.equal(plugin.id, "memvault");
+  const cleanup = await plugin.setup(host.ctx);
+  t.after(async () => {
+    await cleanup?.();
+    host.bus.close();
+  });
+  return { ...host, plugin, cleanup };
+}
+
+// The subscription consumes events in a background task; give the mocked
+// fetch a turn to settle before asserting on the request log.
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+async function idle(host, sessionID = "session-1") {
+  host.bus.emit({ type: "session.idle", data: { sessionID } });
+  await settle();
+}
+
+async function runContextHook(host, messages = []) {
+  const hook = host.hooks.get("context");
+  assert.ok(hook, "setup must register the context hook");
+  const event = { system: [], messages, options: {} };
+  await hook(event);
+  return event;
 }
 
 function captureWarnings(t) {
   const warnings = [];
   const originalWarn = console.warn;
   console.warn = (...args) => warnings.push(args.join(" "));
-  t.after(() => { console.warn = originalWarn; });
+  t.after(() => {
+    console.warn = originalWarn;
+  });
   return warnings;
 }
 
@@ -98,7 +183,11 @@ function keyedResponse(request) {
   assert.equal(request.url, "/api/extract");
   assert.equal(request.body.agent_id, actor);
   assert.equal(request.body.source_id, actor);
-  return jsonResponse({ memories: [{ content: "fake draft" }], saved_ids: ["fake-draft-1"], warning: null });
+  return jsonResponse({
+    memories: [{ content: "fake draft" }],
+    saved_ids: ["fake-draft-1"],
+    warning: null,
+  });
 }
 
 test("session.idle extraction asks the server to persist the draft", async (t) => {
@@ -107,9 +196,9 @@ test("session.idle extraction asks the server to persist the draft", async (t) =
     saved_ids: ["fake-draft-1"],
     warning: null,
   }));
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("I always prefer dark mode") });
-  await runIdle(plugin);
+  const host = await start(t);
+  host.setMessages([{ type: "user", text: "I always prefer dark mode" }]);
+  await idle(host);
 
   const extract = requests.find((r) => r.url === "/api/extract");
   assert.ok(extract, "idle event must call /api/extract");
@@ -119,20 +208,33 @@ test("session.idle extraction asks the server to persist the draft", async (t) =
   assert.match(extract.body.text, /dark mode/);
 });
 
+test("assistant content arrays are flattened into the extraction transcript", async (t) => {
+  const requests = fakeBackend(t, () => jsonResponse({ memories: [], saved_ids: [], warning: null }));
+  const host = await start(t);
+  host.setMessages([
+    { type: "user", text: "hello" },
+    { type: "assistant", content: [{ type: "text", text: "assistant says hello" }] },
+  ]);
+  await idle(host);
+
+  const extract = requests.find((r) => r.url === "/api/extract");
+  assert.ok(extract);
+  assert.match(extract.body.text, /hello/);
+  assert.match(extract.body.text, /assistant says hello/);
+});
+
 test("repeated idles extract only messages newer than the last run (C10)", async (t) => {
   const requests = fakeBackend(t, () => jsonResponse({ memories: [], saved_ids: [], warning: null }));
-  const all = [{ parts: [{ type: "text", text: "first turn text" }] }];
-  const client = { session: { messages: async () => ({ data: all }) } };
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client });
+  const all = [{ type: "user", text: "first turn text" }];
+  const host = await start(t, { messages: all });
 
-  await runIdle(plugin);
-  await runIdle(plugin);
+  await idle(host);
+  await idle(host);
   let extracts = requests.filter((r) => r.url === "/api/extract");
   assert.equal(extracts.length, 1, "an idle with no new messages must not re-send the transcript");
 
-  all.push({ parts: [{ type: "text", text: "second turn text" }] });
-  await runIdle(plugin);
+  all.push({ type: "user", text: "second turn text" });
+  await idle(host);
   extracts = requests.filter((r) => r.url === "/api/extract");
   assert.equal(extracts.length, 2);
   assert.match(extracts[1].body.text, /second turn text/);
@@ -145,11 +247,10 @@ test("a failed extraction is retried at the next idle (C10)", async (t) => {
     ? { ok: false, error: "backend down" }
     : jsonResponse({ memories: [], saved_ids: [], warning: null }));
   const warnings = captureWarnings(t);
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
-  await runIdle(plugin);
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
+  await idle(host);
   fail = false;
-  await runIdle(plugin);
+  await idle(host);
   const extracts = requests.filter((r) => r.url === "/api/extract");
   assert.equal(extracts.length, 2, "the failed tail must be retried");
   assert.match(extracts[1].body.text, /remember this/);
@@ -158,14 +259,12 @@ test("a failed extraction is retried at the next idle (C10)", async (t) => {
 
 test("named agent headers authorize recall and extraction with a lazily provisioned key", async (t) => {
   const requests = fakeBackend(t, keyedResponse, { MEMVAULT_AGENT_ID: namedAgent });
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
   process.env.MEMVAULT_API_KEY = fakeKey;
 
-  const output = { system: [] };
-  await plugin["experimental.chat.system.transform"]({}, output);
-  await runIdle(plugin);
-  assert.deepEqual(output.system, ["remember this"]);
+  const output = await runContextHook(host);
+  await idle(host);
+  assert.deepEqual(output.system, [{ type: "text", text: "remember this" }]);
   assert.deepEqual(requests.map((r) => r.url), ["/api/session?output=plain", "/api/extract"]);
   for (const request of requests) {
     assert.equal(request.status, 200);
@@ -179,10 +278,9 @@ test("default actor is opencode on recall and extraction without a key", async (
   const requests = fakeBackend(t, (r) => r.url === "/api/extract"
     ? jsonResponse({ memories: [], saved_ids: [], warning: null })
     : new Response("remember this"));
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
-  await plugin["experimental.chat.system.transform"]({}, { system: [] });
-  await runIdle(plugin);
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
+  await runContextHook(host);
+  await idle(host);
   assert.equal(requests.length, 2);
   for (const request of requests) {
     assert.equal(request.headers["x-memvault-agent-id"], "opencode");
@@ -197,22 +295,20 @@ test("401 for a wrong named-agent key is visible and does not advance the extrac
     MEMVAULT_API_KEY: "fake-wrong-api-key",
   });
   const warnings = captureWarnings(t);
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
-  const output = { system: [] };
-  await plugin["experimental.chat.system.transform"]({}, output);
-  await runIdle(plugin);
-  await runIdle(plugin);
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
+  const output = await runContextHook(host);
+  await idle(host);
+  await idle(host);
   assert.deepEqual(output.system, [], "unauthorized recall must not inject context");
   assert.deepEqual(requests.map((r) => r.status), [401, 401, 401]);
   assert.ok(warnings.some((w) => w.includes("401")));
   assert.ok(warnings.some((w) => w.includes("persisted 0") && w.includes("request failed")));
 
   process.env.MEMVAULT_API_KEY = fakeKey;
-  await plugin["experimental.chat.system.transform"]({}, output);
-  await runIdle(plugin);
-  await runIdle(plugin);
-  assert.deepEqual(output.system, ["remember this"]);
+  const recovered = await runContextHook(host);
+  await idle(host);
+  await idle(host);
+  assert.deepEqual(recovered.system, [{ type: "text", text: "remember this" }]);
   const extracts = requests.filter((r) => r.url === "/api/extract");
   assert.deepEqual(extracts.map((r) => r.status), [401, 401, 200]);
   assert.match(extracts[2].body.text, /remember this/, "failed extraction remains eligible for retry");
@@ -224,9 +320,8 @@ test("a valid key for another actor is rejected", async (t) => {
     MEMVAULT_API_KEY: fakeKey,
   });
   captureWarnings(t);
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
-  await runIdle(plugin);
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
+  await idle(host);
   assert.equal(requests[0].status, 401);
   assert.equal(requests[0].headers["x-memvault-agent-id"], "opencode-other-contract-agent");
 });
@@ -238,8 +333,7 @@ test("warns when candidates were returned but none were persisted", async (t) =>
     warning: "auto_save=false: extracted memories were returned but not persisted",
   }));
   const warnings = captureWarnings(t);
-  const { MemVault } = await loadPlugin();
-  const plugin = await MemVault({ client: fakeClient("remember this") });
-  await runIdle(plugin);
+  const host = await start(t, { messages: [{ type: "user", text: "remember this" }] });
+  await idle(host);
   assert.ok(warnings.some((w) => w.includes("persisted 0")), "a non-persisting response must surface a warning");
 });

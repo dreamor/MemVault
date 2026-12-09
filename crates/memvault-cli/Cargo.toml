@@ -22,7 +22,9 @@ tracing-subscriber.workspace = true
 clap.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+dialoguer = "0.11"
 
 [dev-dependencies]
 async-trait.workspace = true
 rusqlite.workspace = true
+tempfile = "3"

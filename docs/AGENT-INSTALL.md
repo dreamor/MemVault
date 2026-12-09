@@ -61,6 +61,36 @@ path.
 
 ## 3. Register this host as an MCP client
 
+**Fast path first.** If a terminal is available, let the CLI do the
+host-specific plumbing:
+
+```bash
+memvault-cli agents install
+```
+
+It lists the supported agents, uses ↑/↓ + Space to select and Enter to
+confirm, then prints the exact file/command plan. Steps that require a human
+are reported as **manual** — do not mark the install complete until those are
+done. Use `memvault-cli agents list` to inspect automation levels and
+`memvault-cli agents verify <id>` to re-check.
+
+The picker also covers hosts beyond the native plugin rows below: Windsurf,
+Cline/Roo Code, Continue, Zed, JetBrains AI/Junie, QwenWork, Qoder, DeepSeek
+Harness (dsh), Obsidian, Grok Build, pi, Hermes Agent, OpenClaw, Swival and
+Devin. Host-specific GUI steps (connector toggles, IDE settings, hook trust)
+are returned as **manual** and must be completed before marking the install
+done. For a non-default dsh profile set `MEMVAULT_DSH_PROFILE=<name>`; the
+adapter installs the published `@dreamor/dsh-memvault` npm package. Obsidian
+is installed from its community plugin directory or BRAT and then enabled in
+Obsidian's settings; the plugin needs the REST backend started with
+`memvault-cli dashboard`.
+
+The installer also writes Continue's project MCP drop-in, copies OpenClaw's
+four skills into `<workspace>/skills/`, and writes Devin Local's
+`.devin/mcp_config.json` plus `.devin/rules/memvault.md`. OpenClaw's MCP
+registration and Devin Cloud's reachable remote MCP URL remain manual because
+those hosts do not expose a stable non-interactive contract for them.
+
 Pick the single row that matches the agent you are running inside. Set a
 per-agent identity with `MEMVAULT_AGENT_ID` — hosts share one store, and the id
 is how MemVault tells them apart (it is provenance, not a filter).
@@ -87,35 +117,73 @@ run `codex exec --dangerously-bypass-hook-trust` for non-interactive checks).
 The bundle ships a native `.codex-plugin/plugin.json`; it reuses the portable
 `mcp.json` and leaves `hooks` unset so Codex discovers `hooks/hooks.json`.
 
-**Gemini CLI / Antigravity:**
+**Gemini CLI:**
 
 ```
 gemini extensions install https://github.com/dreamor/memvault
 ```
 
-**DeepSeek Harness (dsh):** use the in-repo Cordis plugin — see
-[INSTALL.md §2.5](INSTALL.md#25-deepseek-harness-dsh).
+The extension launches its bundled `memvault-mcp-launcher` through
+`${extensionPath}`, so it works even when `memvault-mcp` is not on the host's
+login-shell `PATH`.
 
-**QwenWork (千问办公):** the shared plugin bundle does not apply — QwenWork's
-plugin loader only wires `PreToolUse`/`PostToolUse` hooks. Install the host
-hooks instead, then paste the MCP snippet by hand (an agent cannot register a
-stdio server there):
+**Antigravity** — native plugin, not a Gemini extension:
 
 ```bash
+agy plugin install https://github.com/dreamor/memvault
+agy plugin enable memvault
+```
+
+The repository ships `.antigravity-plugin/plugin.json`, a root
+`mcp_config.json`, and `rules/AGENTS.md`. Antigravity ignores a repository-root
+`AGENTS.md`; only the plugin's `rules/` directory is loaded. `agy plugin
+import gemini` can migrate an older Gemini extension install.
+
+**Hermes Agent** — native Python plugin (REST backend, no MCP process):
+
+```bash
+hermes plugins install dreamor/memvault/integrations/hermes --force --enable
+hermes plugins list | grep memvault
+```
+
+The plugin calls the local MemVault REST backend (`MEMVAULT_HTTP_URL`, default
+`http://127.0.0.1:3777`), so the installer-managed backend must be running.
+Recall is automatic once per Hermes session. Turn-end extraction is opt-in:
+set `MEMVAULT_HOOK_EXTRACT=1` in `~/.hermes/.env` and restart Hermes. Do not
+register `http://127.0.0.1:3777/mcp` as an MCP server — that path exists only
+on `memvault-mcp --transport sse`. Details:
+[integrations/hermes/README.md](../integrations/hermes/README.md).
+
+The `integrations/hermes` suffix is Hermes' supported subdirectory form for
+plugins that live inside a larger repository. For an air-gapped install, copy
+the same directory into `$HERMES_HOME/plugins/memvault/` and run
+`hermes plugins enable memvault`.
+
+**DeepSeek Harness (dsh):** install the published Cordis plugin with
+`dsh plugin --profile <name> add @dreamor/dsh-memvault` (or let
+`memvault-cli agents install` run it) — see
+[INSTALL.md §2.5](INSTALL.md#25-deepseek-harness-dsh).
+
+**QwenWork (千问办公):** QwenWork needs its own native plugin tree plus host
+hooks. The CLI installs both file parts; only the connector toggle is manual:
+
+```bash
+memvault-cli agents install
+```
+
+From a checkout, the equivalent manual file steps are:
+
+```bash
+cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault
 sh integrations/qwenwork/install.sh
 ```
 
-```json
-{
-  "mcpServers": {
-    "memvault": {
-      "command": "memvault-mcp",
-      "args": ["--transport", "stdio"],
-      "env": { "MEMVAULT_AGENT_ID": "qwenwork" }
-    }
-  }
-}
-```
+The plugin's `.mcp.json` supplies the MCP server, and its manifests supply the
+skills and commands; the installer merges the lifecycle hooks into QwenWork's
+host settings separately. Then open **设置 → 专家套件 → MemVault → 连接器** and
+switch on `memvault`; QwenWork exposes no agent-callable API for that toggle.
+The standalone `mcp-clients/qwenwork.json` snippet is only a fallback for
+installs that intentionally skip the plugin.
 
 The hooks detect QwenWork on their own (`qwenwork` agent id); pass
 `agent_id: "qwenwork"` on MemVault MCP tool calls, because
@@ -141,8 +209,12 @@ the host's MCP config, with an **absolute** path to `memvault-mcp`:
 
 Per-host target file paths are in
 [integrations/mcp-clients/README.md](../integrations/mcp-clients/README.md).
-Two traps: Claude Desktop does not expand `~`, so use an absolute DB path there;
-and Continue's config is **YAML**, so re-key the snippet rather than pasting it.
+Three traps: Claude Desktop does not expand `~`, so use an absolute DB path
+there; Continue's `config.yaml` uses a **list** under `mcpServers:` (merge
+`continue.yaml`, or let `agents install` drop `continue.json` into
+`.continue/mcpServers/`); and VS
+Code Copilot uses workspace-root `.mcp.json`, not the deprecated
+`.vscode/mcp.json`.
 
 Claude Code without the plugin: `claude mcp add memvault -- /absolute/path/to/memvault-mcp --db ~/.memvault/data.db`.
 

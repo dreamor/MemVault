@@ -106,6 +106,9 @@ memvault-cli --version
 
 # 冒烟检查:列出已保存记忆(验证数据库正常)
 memvault-cli list
+
+# 交互式接入 Agent(↑/↓ 移动,空格选择,回车确认)
+memvault-cli agents install
 ```
 
 ### 本地 Ollama 演示(零成本,不出本机)
@@ -272,7 +275,7 @@ Agent 连接 (MCP stdio/SSE)
 
 ## MCP 服务接入
 
-> Tier-1 的 agent(Claude Code、OpenCode、dsh、Gemini CLI、Codex)有一条命令的原生插件安装——先看[「集成」](#集成)。以下内容是其它任意 MCP 客户端的通用兜底。
+> Tier-1 的 agent(Claude Code、OpenCode、dsh、Gemini CLI、Antigravity、Codex)有一条命令的原生插件安装——先看[「集成」](#集成)。以下内容是其它任意 MCP 客户端的通用兜底。
 
 ### stdio(任意标准 MCP 客户端)
 
@@ -499,6 +502,7 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 |---|---|---|
 | Claude Code / Codex 插件包([`plugins/memvault/`](plugins/memvault/)) | 0.7.22 | `dreamor/memvault` marketplace |
 | Gemini CLI 扩展(`gemini-extension.json`) | 0.7.22 | `gemini extensions install` |
+| Antigravity 插件(`.antigravity-plugin/`) | 0.7.22 | `agy plugin install` |
 | Qoder 插件(`.qoder-plugin/`) | 0.7.22 | 仓库内 manifest |
 | Obsidian 插件([`obsidian-plugin/`](obsidian-plugin/)) | 0.3.8 | [`dreamor/memvault-obsidian`](https://github.com/dreamor/memvault-obsidian)(BRAT / 社区目录) |
 | dsh Cordis 插件([`dsh-plugin/`](dsh-plugin/)) | 0.7.22 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
@@ -508,18 +512,19 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 | Agent | 安装 | 注入 | 抽取 |
 |---|---|---|---|
 | **Claude Code** | `/plugin marketplace add dreamor/memvault`,然后 `/plugin install memvault@memvault`(两条分开发送)——自带 MCP server、4 个 skills、4 个 slash commands | ✅ SessionStart hook | ✅ Stop hook,`MEMVAULT_HOOK_EXTRACT=1` 开启 |
-| **OpenCode** | 把 [`integrations/opencode/opencode.json`](integrations/opencode/opencode.json) 合并进项目 | ✅ system transform | ✅ `session.idle` 时 |
+| **OpenCode** | 把 [`integrations/opencode/opencode.json`](integrations/opencode/opencode.json) 合并进项目(OpenCode 2.x 用 `plugins` + 插件目录) | ✅ `context` hook | ✅ `session.idle` 时 |
 | **DeepSeek Harness (dsh)** | 仓库自带 Cordis 插件 [`dsh-plugin/`](dsh-plugin/)——见 [docs/INSTALL.md §2.5](docs/INSTALL.md#25-deepseek-harness-dsh) | ✅ system prompt | ✅ 每轮结束 |
-| **Gemini CLI / Antigravity** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ 规则文件 + 工具 | ❌ |
+| **Gemini CLI** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ 规则文件 + 工具 | ❌ |
+| **Antigravity** | `agy plugin install https://github.com/dreamor/memvault`,再 `agy plugin enable memvault`——原生插件(`.antigravity-plugin/`、`mcp_config.json`、`rules/AGENTS.md`);Antigravity 不读仓库根 `AGENTS.md` | ⚠️ 插件规则 + 工具 | ❌ |
 | **Codex CLI** | `codex plugin marketplace add dreamor/memvault`,然后在插件浏览器安装 `memvault@memvault`——复用同一个 [`plugins/memvault/`](plugins/memvault/) 打包;手动兜底见 [integrations/codex/](integrations/codex/) | ✅ SessionStart hook（需在 `/hooks` 里信任一次） | ✅ 自带 Stop hook,需在 `/hooks` 信任;`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 | **千问办公 (QwenWork)** | 原生插件:`cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault`,在 设置 → 专家套件 里打开 `memvault` 连接器,再跑 `sh integrations/qwenwork/install.sh` 装生命周期 hook(opencode 引擎走宿主级,qwencode 引擎走插件自带 hook)——见 [integrations/qwenwork/](integrations/qwenwork/) | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 | **Qoder** | 把仓库作为 Qoder 插件安装([`.qoder-plugin/`](.qoder-plugin/plugin.json)——MCP server、4 个 skills、4 个 commands),再跑 `sh integrations/qoder/install.sh` 装生命周期 hook(刻意走宿主级:仓库根同时是 Grok Build 的插件根)——见 [integrations/qoder/](integrations/qoder/) | ✅ SessionStart 宿主 hook | ✅ Stop 宿主 hook,`MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` 开启 |
 
 ⚠️ = 该 host 没有注入型 hook;注入靠自带的 canonical 规则文本驱动(agent 开场调一次 `session_start`)。
 
-**Tier 2 —— 粘贴一段 MCP 配置。** [integrations/mcp-clients/](integrations/mcp-clients/) 里是经过 CI 严格 JSON 校验的注册片段,各 host 用独立身份(合并目标路径见其 [README](integrations/mcp-clients/README.md)):Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop · 千问办公 (QwenWork)。
+**Tier 2 —— 粘贴一段 MCP 配置。** [integrations/mcp-clients/](integrations/mcp-clients/) 里是经过 CI 严格 JSON 校验的注册片段,各 host 用独立身份(合并目标路径见其 [README](integrations/mcp-clients/README.md)):Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop。千问办公的 `qwenwork.json` 仅作为不用原生插件时的兜底;受支持路径是 Tier 1 的原生插件。
 
-**Tier 3 —— 原生清单,装后验证。** Grok Build(`grok plugin install dreamor/memvault --trust`)、Hermes Python 插件([integrations/hermes/](integrations/hermes/),`pre_llm_call` 注入 + 抽数助手)与 pi 扩展(`pi-extension/`,`pi install git:github.com/dreamor/memvault`)均已在仓库内;OpenClaw 与 Swival 消费生成的根级 `skills/`(同时导出 `.openclaw/skills/`);Devin 仍为手工配方,见 [integrations/README.md](integrations/README.md)。
+**Tier 3 —— 原生清单,装后验证。** Grok Build(`grok plugin install dreamor/memvault --trust`)、Hermes Python 插件([integrations/hermes/](integrations/hermes/),原生 `pre_llm_call` 注入 + 可选 `on_session_end` 从 Hermes `state.db` 抽取;用 `hermes plugins install dreamor/memvault/integrations/hermes --force --enable` 安装)与 pi 扩展(`pi-extension/`,`pi install git:github.com/dreamor/memvault`)均已在仓库内。OpenClaw 需要逐个安装生成的 skill(`openclaw skills install ./skills/memvault-recall --as memvault-recall`)或复制到 workspace 的 `skills/`——它**不会**自动发现 `.openclaw/skills`;Swival 装进项目 `.swival/skills/`,`--global` 只是 staging。Devin Local 用 `.devin/mcp_config.json`,Devin Cloud 需要可达的(tunnel/局域网/公网)MCP URL——详见 [integrations/README.md](integrations/README.md)。
 
 **Tier 4 —— 纯规则文件兜底。** canonical 文本 + `scripts/gen-rule-copies.sh`(CI 里跑 parity 校验)生成 `AGENTS.md`/`CLAUDE.md` 块与 `.cursor/rules/`、`.clinerules/`、`.kiro/steering/`、Junie guidelines;`memvault-cli sync --watch` 让它们持续跟随记忆库更新。
 
