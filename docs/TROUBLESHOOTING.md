@@ -774,7 +774,6 @@ pick up the generated AGENTS.md / CLAUDE.md.
    | Claude Code | `./CLAUDE.md` or `~/.claude/CLAUDE.md` | yes (project-level) |
    | Cursor | `./.cursorrules` or `./AGENTS.md` | depends on Cursor version |
    | Copilot | `./.github/copilot-instructions.md` | yes |
-   | Windsurf | `./AGENTS.md` | yes |
    | Codex CLI | `./AGENTS.md` | yes |
 
 3. If it still doesn't take effect, **restart the client completely** (not just

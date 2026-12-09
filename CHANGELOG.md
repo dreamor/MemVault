@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   registration and Devin Cloud's remote URL remain explicit manual steps
   because those host-specific contracts are not non-interactive.
 
+### Removed
+
+- **Standalone Windsurf integration.** Windsurf has been folded into Devin
+  Desktop, so the `windsurf` installer adapter and
+  `integrations/mcp-clients/windsurf.json` snippet were removed. Use the
+  Devin adapter / `.devin/mcp_config.json` instead. The built-in
+  `windsurf`/`codeium` fingerprint remains only as a legacy identity fallback
+  for existing sessions that still send `MEMVAULT_AGENT_ID=windsurf`.
+
 ### Fixed
 
 - **OpenCode integration migrated to the V2 plugin API.** OpenCode 2.x no
