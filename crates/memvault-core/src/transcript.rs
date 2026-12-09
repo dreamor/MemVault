@@ -986,10 +986,15 @@ fn host_image_notice(line: &str) -> Option<String> {
     None
 }
 
+/// Synthetic prefix used to retain a response-annotation comment as user
+/// feedback without confusing it with a composer-authored task request.
+const USER_ANNOTATION_PREFIX: &str = "用户批注：";
+
 /// Extract the user-authored `annotation` fields from a
 /// `<response-annotations>` JSON array. The surrounding envelope and the
 /// quoted assistant `text` are host scaffolding and are deliberately never
-/// returned; only comments the user actually wrote become task text.
+/// returned. The resulting text is feedback on the preceding response, not a
+/// new task: outcome inference must skip it (see [`is_annotation_feedback`]).
 fn annotation_comments(lines: &[&str]) -> String {
     let raw = lines.join("\n");
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
@@ -1003,9 +1008,30 @@ fn annotation_comments(lines: &[&str]) -> String {
         .filter_map(|item| item.get("annotation").and_then(serde_json::Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(|text| format!("用户批注：{text}"))
+        .map(|text| format!("{USER_ANNOTATION_PREFIX}{text}"))
         .collect();
     comments.join("\n")
+}
+
+/// Whether every non-empty line is synthetic annotation feedback.
+///
+/// This is deliberately all-or-nothing: a real composer body remains a task
+/// even when the same transcript row also contains annotation scaffolding.
+/// The marker is produced only by [`annotation_comments`], so ordinary user
+/// prose that merely discusses annotations stays extractable.
+pub fn is_annotation_feedback(text: &str) -> bool {
+    let mut saw_comment = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with(USER_ANNOTATION_PREFIX) && !line.starts_with("用户批注:") {
+            return false;
+        }
+        saw_comment = true;
+    }
+    saw_comment
 }
 
 /// The closing line of a multi-line host envelope, plus the real text that
@@ -2064,7 +2090,7 @@ Explain the failing test";
     }
 
     #[test]
-    fn annotation_comments_become_the_task_when_the_request_body_is_empty() {
+    fn annotation_comments_are_preserved_as_feedback_but_never_an_outcome_task() {
         let envelope = concat!(
             "# Response annotations:\n",
             "Each item contains text selected from an earlier Codex response and may include a user comment.\n",
@@ -2090,6 +2116,7 @@ Explain the failing test";
             users[0].segments,
             ["用户批注：继续按照这个进行，完成后继续更正这个 pr。"]
         );
+        assert!(is_annotation_feedback(&users[0].segments[0]));
         // The quoted assistant selection is context, never user speech.
         assert!(!users[0].segments[0].contains("五、如果要把这个工作继续做完整"));
         let groups = request_groups(&raw);
@@ -2099,11 +2126,21 @@ Explain the failing test";
             ["用户批注：继续按照这个进行，完成后继续更正这个 pr。"]
         );
         assert_eq!(
-            crate::outcome_inference::evidence_from_transcript(&raw)
-                .task
-                .as_deref(),
-            Some("用户批注：继续按照这个进行，完成后继续更正这个 pr。")
+            crate::outcome_inference::evidence_from_transcript(&raw).task,
+            None,
+            "annotation feedback must not become a new task"
         );
+        assert!(crate::outcome_inference::rule_infer(&raw).is_none());
+    }
+
+    #[test]
+    fn annotation_feedback_predicate_is_all_or_nothing() {
+        assert!(is_annotation_feedback("用户批注：first\n用户批注: second"));
+        assert!(!is_annotation_feedback("用户批注：first\nreal request"));
+        assert!(!is_annotation_feedback(
+            "this text discusses 用户批注： elsewhere"
+        ));
+        assert!(!is_annotation_feedback(""));
     }
 
     #[test]
