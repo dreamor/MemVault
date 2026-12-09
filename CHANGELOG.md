@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Transcript outcome inference now refuses annotation-only feedback,
+  question-only turns and terse chat fragments as episode tasks. Codex
+  response-annotation comments stay available as user feedback, but a Stop
+  hook can no longer turn them into `[success]` episodes.
+
 ### Changed
 
 - Documentation sync: registered `MEMVAULT_STATE_FACT_TTL_DAYS` in the
