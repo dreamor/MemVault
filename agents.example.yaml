@@ -130,7 +130,7 @@ agents:
 
   - id: qwenwork
     agent_type: general-assistant
-    description: "QwenWork (千问办公) — office agent host; hooks are host-level, MCP is a custom connector"
+    description: "QwenWork (千问办公) — office agent host; plugin (MCP + skills + commands) with host-level lifecycle hooks"
     inject_rules:
       max_memories: 8
       token_budget: 1500
