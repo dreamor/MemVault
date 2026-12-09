@@ -1,10 +1,13 @@
 //! Hermes Agent (Nous Research) memory adapter.
 //!
-//! Hermes keeps a "dual-track" memory: `~/.hermes/USER.md` (user profile /
-//! preferences) and `~/.hermes/MEMORY.md` (project/environment notes), both
-//! free-form Markdown, split into sections the same way as Codex's
-//! `AGENTS.md`. Self-distilled procedures under `~/.hermes/skills/*.md` are
-//! structurally identical to the SOP format MemVault already imports via
+//! Hermes keeps a "dual-track" memory: `~/.hermes/memories/USER.md` (user
+//! profile / preferences) and `~/.hermes/memories/MEMORY.md` (project /
+//! environment notes), both free-form Markdown split into sections the same
+//! way as Codex's `AGENTS.md`. Older Hermes layouts stored those files at the
+//! home root (`~/.hermes/USER.md`, `~/.hermes/MEMORY.md`), so both locations
+//! are probed with the current `memories/` layout taking precedence.
+//! Self-distilled procedures under `~/.hermes/skills/*.md` are structurally
+//! identical to the SOP format MemVault already imports via
 //! `memvault-cli import-skills`, so they reuse [`crate::sop::parse_sops`]
 //! directly instead of a bespoke parser.
 //!
@@ -44,14 +47,22 @@ impl AgentMemorySource for HermesSource {
 
         let mut paths = Vec::new();
         let hermes_dir = home.join(".hermes");
+        let memories_dir = hermes_dir.join("memories");
 
-        let user_md = hermes_dir.join("USER.md");
-        if user_md.is_file() {
-            paths.push(user_md);
+        // Current Hermes (0.20+) keeps these under `memories/`; older
+        // layouts wrote them at the home root. Prefer the current location
+        // without dropping compatibility with the legacy one.
+        for user_md in [memories_dir.join("USER.md"), hermes_dir.join("USER.md")] {
+            if user_md.is_file() {
+                paths.push(user_md);
+                break;
+            }
         }
-        let memory_md = hermes_dir.join("MEMORY.md");
-        if memory_md.is_file() {
-            paths.push(memory_md);
+        for memory_md in [memories_dir.join("MEMORY.md"), hermes_dir.join("MEMORY.md")] {
+            if memory_md.is_file() {
+                paths.push(memory_md);
+                break;
+            }
         }
 
         let skills_dir = hermes_dir.join("skills");
@@ -272,14 +283,15 @@ mod tests {
     fn test_detect_finds_user_and_memory_md() {
         let home = tmp_dir("home");
         let cwd = tmp_dir("cwd");
-        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        let memories_dir = home.join(".hermes").join("memories");
+        std::fs::create_dir_all(&memories_dir).unwrap();
         std::fs::write(
-            home.join(".hermes").join("USER.md"),
+            memories_dir.join("USER.md"),
             "# Profile\nSenior backend engineer\n",
         )
         .unwrap();
         std::fs::write(
-            home.join(".hermes").join("MEMORY.md"),
+            memories_dir.join("MEMORY.md"),
             "# Environment\nDeploys via GitHub Actions\n",
         )
         .unwrap();
@@ -287,6 +299,34 @@ mod tests {
         let source = HermesSource;
         let detected = source.detect(&home, &cwd, None).unwrap();
         assert_eq!(detected.paths.len(), 2);
+        assert_eq!(detected.paths[0], memories_dir.join("USER.md"));
+        assert_eq!(detected.paths[1], memories_dir.join("MEMORY.md"));
+
+        std::fs::remove_dir_all(home).ok();
+        std::fs::remove_dir_all(cwd).ok();
+    }
+
+    #[test]
+    fn test_detect_falls_back_to_legacy_root_memory_files() {
+        let home = tmp_dir("home_legacy");
+        let cwd = tmp_dir("cwd_legacy");
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(
+            home.join(".hermes").join("USER.md"),
+            "# Profile\nLegacy layout\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".hermes").join("MEMORY.md"),
+            "# Env\nLegacy notes\n",
+        )
+        .unwrap();
+
+        let source = HermesSource;
+        let detected = source.detect(&home, &cwd, None).unwrap();
+        assert_eq!(detected.paths.len(), 2);
+        assert_eq!(detected.paths[0], home.join(".hermes").join("USER.md"));
+        assert_eq!(detected.paths[1], home.join(".hermes").join("MEMORY.md"));
 
         std::fs::remove_dir_all(home).ok();
         std::fs::remove_dir_all(cwd).ok();
@@ -394,14 +434,15 @@ mod tests {
     fn test_parse_user_and_memory_get_expected_types() {
         let home = tmp_dir("home4");
         let cwd = tmp_dir("cwd4");
-        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        let memories_dir = home.join(".hermes").join("memories");
+        std::fs::create_dir_all(&memories_dir).unwrap();
         std::fs::write(
-            home.join(".hermes").join("USER.md"),
+            memories_dir.join("USER.md"),
             "# Profile\nprefers dark mode\n",
         )
         .unwrap();
         std::fs::write(
-            home.join(".hermes").join("MEMORY.md"),
+            memories_dir.join("MEMORY.md"),
             "# Env\nproject uses postgres\n",
         )
         .unwrap();

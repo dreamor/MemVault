@@ -7,7 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Native Antigravity plugin.** `.antigravity-plugin/plugin.json`,
+  `mcp_config.json`, and a generated `rules/AGENTS.md` let
+  `agy plugin install https://github.com/dreamor/memvault` + `agy plugin
+  enable memvault` install the MCP server, skills, and always-on rule.
+  Antigravity ignores a repository-root `AGENTS.md`, so the rule lives in the
+  plugin's `rules/` directory. `memvault-cli agents` gained an `antigravity`
+  adapter; `check-release-versions.py` now tracks the new manifest.
+
+- **`memvault-cli agents` — interactive agent integration installer.** Lists
+  the supported agents, opens a Space/Enter multi-select picker, renders the
+  exact install plan, and only then writes configuration or invokes a host CLI.
+  It covers Claude Code, Codex CLI, Gemini CLI, OpenCode, Claude Desktop,
+  Cursor, VS Code (Copilot Chat), Cline/Roo Code, Continue, Zed,
+  JetBrains AI/Junie, QwenWork, Qoder, DeepSeek Harness (dsh), Obsidian, Grok
+  Build, pi, Hermes Agent, OpenClaw, Swival and Devin. OpenCode's V2 plugin
+  directory and commands, QwenWork's plugin tree and the shared lifecycle
+  hooks are embedded in the CLI binary (with a parity check against their
+  canonical repository sources), so the installer works from `cargo install`,
+  Homebrew and `scripts/install.sh` without a checkout. The dsh adapter
+  installs the published `@dreamor/dsh-memvault` package, with
+  `MEMVAULT_DSH_PROFILE` selecting a non-default profile; Obsidian uses its
+  community-plugin/BRAT release from `dreamor/memvault-obsidian`. GUI-only
+  trust/toggle steps are returned as explicit manual steps rather than being
+  reported as automated.
+
+- **Scripted installs for the remaining file-based hosts.** Continue now gets
+  a project `.continue/mcpServers/memvault.json` drop-in, OpenClaw gets its
+  four embedded skills copied into `<workspace>/skills/`, and Devin Local gets
+  `.devin/mcp_config.json` plus `.devin/rules/memvault.md`. OpenClaw's MCP
+  registration and Devin Cloud's remote URL remain explicit manual steps
+  because those host-specific contracts are not non-interactive.
+
 ### Fixed
+
+- **OpenCode integration migrated to the V2 plugin API.** OpenCode 2.x no
+  longer loads the V1 `experimental.chat.system.transform` / `event` export or
+  a single `.mjs` path. The plugin is now a directory with a default
+  `{ id, setup(ctx) }` export: recall uses `ctx.session.hook("context", …)`,
+  extraction subscribes to `ctx.event.subscribe()` and reads
+  `event.data.sessionID` + `ctx.session.context()`. The sample config now uses
+  `plugins` (plural) and `mcp.servers`, and `memvault-cli agents` copies the
+  V2 directory and verifies `mcp.servers.memvault`.
+
+- **Gemini CLI extension no longer depends on the host `PATH`.** The manifest
+  launches the bundled `memvault-mcp-launcher` via `${extensionPath}` (with
+  `cwd: ${extensionPath}`) and sets `MEMVAULT_AGENT_ID=gemini`.
+
+- **Corrected registration snippets for Zed, VS Code Copilot, Continue, and
+  Devin.** Zed uses a string `command` + `args`; VS Code uses the portable
+  workspace-root `.mcp.json` with `mcpServers` (not the deprecated
+  `.vscode/mcp.json` `servers` format); Continue's `config.yaml` uses a list
+  under `mcpServers:` (new `continue.yaml`, with `continue.json` reserved for
+  `.continue/mcpServers/`); Devin Local uses `.devin/mcp_config.json` and
+  Devin Cloud needs a reachable SSE `/mcp` URL — `--transport http` is the
+  REST/dashboard server, not MCP.
+
+- **OpenClaw and Swival docs now match their discovery rules.** OpenClaw does
+  not auto-discover `<workspace>/.openclaw/skills`; install skills per skill
+  or into a workspace `skills/` directory. Swival's `--global` only stages a
+  collection under `~/.config/swival/library/skills` and still needs an
+  explicit `skills add [--global] <collection>` activation.
+
+- **Hermes Agent plugin now uses Hermes' real plugin contract.** The in-repo
+  `integrations/hermes/` package defined a `MemVaultPlugin` class but no
+  module-level `register(ctx)`, so Hermes 0.20+ never loaded it; its
+  `pre_llm_call(self, state)` signature also could not accept Hermes' keyword
+  arguments or return the required `{"context": ...}` payload. It now
+  registers the supported `pre_llm_call` and `on_session_end` hooks, returns
+  the documented context shape, and implements opt-in turn-end extraction
+  from Hermes' canonical `state.db` with a per-session cursor. The install
+  docs now use Hermes' supported `owner/repo/<subdirectory>` form
+  (`hermes plugins install dreamor/memvault/integrations/hermes --force --enable`)
+  instead of asking users to copy files by hand. `import-agent --agent hermes`
+  also probes the current `~/.hermes/memories/USER.md` / `MEMORY.md` layout
+  before the legacy home-root files, and `AGENT-INSTALL.md` finally lists
+  Hermes as a native target so agents stop falling back to generic MCP.
 
 - MCP tool calls no longer fail when a host bridge stringifies numeric
   arguments. Some hosts (observed with QwenWork/千问办公) send every JSON

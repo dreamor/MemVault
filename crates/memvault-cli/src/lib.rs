@@ -21,6 +21,7 @@ use memvault_core::router::MemoryRouter;
 use memvault_core::storage::MemoryStore;
 use memvault_core::sync::SyncEngine;
 
+mod agents;
 mod server;
 
 /// A CLI usage error that must exit with status 2.
@@ -312,6 +313,11 @@ pub enum Commands {
                     $MEMVAULT_HOME/.env, else ~/.memvault/.env)"
         )]
         env_file: Option<String>,
+    },
+    /// Install MemVault into MCP-capable agents (interactive multi-select)
+    Agents {
+        #[command(subcommand)]
+        command: agents::AgentsCommand,
     },
     /// Manage the local REST server that hosts the Web Dashboard
     Server {
@@ -1787,7 +1793,8 @@ fn scan_import_agent_source(
 pub fn skips_startup_env(command: &Commands) -> bool {
     matches!(
         command,
-        Commands::ImportAgent { scan: true, .. }
+        Commands::Agents { .. }
+            | Commands::ImportAgent { scan: true, .. }
             | Commands::Bench {
                 fixture: Some(_),
                 ..
@@ -2063,6 +2070,11 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 *dry_run,
                 env_file.as_deref().or(cli.env_file.as_deref()),
             );
+        }
+        // Agent integration setup is configuration-only and must work even
+        // when the memory store cannot be opened.
+        Commands::Agents { command } => {
+            return agents::dispatch(command);
         }
         _ => {}
     }
@@ -4777,8 +4789,11 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             }
         }
         // Dispatched (and returned) before the store was opened.
-        Commands::Server { .. } | Commands::Dashboard { port: _ } | Commands::Init { .. } => {
-            unreachable!("server/dashboard/init commands return before the store opens")
+        Commands::Server { .. }
+        | Commands::Dashboard { port: _ }
+        | Commands::Init { .. }
+        | Commands::Agents { .. } => {
+            unreachable!("server/dashboard/init/agents commands return before the store opens")
         }
     }
 

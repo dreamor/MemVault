@@ -109,6 +109,9 @@ memvault-cli --version
 
 # sanity check: list saved memories (verifies DB is healthy)
 memvault-cli list
+
+# Register your agent interactively (↑/↓ move, Space select, Enter confirm)
+memvault-cli agents install
 ```
 
 ### Local Ollama Demo (Zero Cost, Stays on Your Machine)
@@ -289,7 +292,7 @@ layer underneath — and the part that checks whether it was used.
 
 ## MCP Server
 
-> Tier-1 agents (Claude Code, OpenCode, dsh, Gemini CLI, Codex) have one-command plugin installs — see [Installing into your agents](#installing-into-your-agents) first. Everything below is the universal fallback for any other MCP client.
+> Tier-1 agents (Claude Code, OpenCode, dsh, Gemini CLI, Antigravity, Codex) have one-command plugin installs — see [Installing into your agents](#installing-into-your-agents) first. Everything below is the universal fallback for any other MCP client.
 
 ### stdio (any standard MCP client)
 
@@ -519,6 +522,7 @@ MemVault ships native adapters for most agents — one shared store, per-host id
 |---|---|---|
 | Claude Code / Codex plugin bundle ([`plugins/memvault/`](plugins/memvault/)) | 0.7.22 | `dreamor/memvault` marketplace |
 | Gemini CLI extension (`gemini-extension.json`) | 0.7.22 | `gemini extensions install` |
+| Antigravity plugin (`.antigravity-plugin/`) | 0.7.22 | `agy plugin install` |
 | Qoder plugin (`.qoder-plugin/`) | 0.7.22 | in-repo manifest |
 | Obsidian plugin ([`obsidian-plugin/`](obsidian-plugin/)) | 0.3.8 | [`dreamor/memvault-obsidian`](https://github.com/dreamor/memvault-obsidian) (BRAT / community dir) |
 | dsh Cordis plugin ([`dsh-plugin/`](dsh-plugin/)) | 0.7.22 | npm [`@dreamor/dsh-memvault`](https://www.npmjs.com/package/@dreamor/dsh-memvault) |
@@ -528,18 +532,19 @@ MemVault ships native adapters for most agents — one shared store, per-host id
 | Agent | Install | Recall | Extract |
 |---|---|---|---|
 | **Claude Code** | `/plugin marketplace add dreamor/memvault`, then `/plugin install memvault@memvault` (two separate prompts) — bundles the MCP server, 4 skills, 4 slash commands | ✅ SessionStart hook | ✅ Stop hook, enable with `MEMVAULT_HOOK_EXTRACT=1` |
-| **OpenCode** | merge [`integrations/opencode/opencode.json`](integrations/opencode/opencode.json) into your project | ✅ system transform | ✅ on `session.idle` |
+| **OpenCode** | merge [`integrations/opencode/opencode.json`](integrations/opencode/opencode.json) into your project (OpenCode 2.x: `plugins` + plugin directory) | ✅ `context` hook | ✅ on `session.idle` |
 | **DeepSeek Harness (dsh)** | built-in Cordis plugin [`dsh-plugin/`](dsh-plugin/) — see [docs/INSTALL.md §2.5](docs/INSTALL.md#25-deepseek-harness-dsh) | ✅ system prompt | ✅ turn-end |
-| **Gemini CLI / Antigravity** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ rule context + tools | ❌ |
+| **Gemini CLI** | `gemini extensions install https://github.com/dreamor/memvault` | ⚠️ rule context + tools | ❌ |
+| **Antigravity** | `agy plugin install https://github.com/dreamor/memvault`, then `agy plugin enable memvault` — native plugin (`.antigravity-plugin/`, `mcp_config.json`, `rules/AGENTS.md`); Antigravity ignores a repo-root `AGENTS.md` | ⚠️ plugin rules + tools | ❌ |
 | **Codex CLI** | `codex plugin marketplace add dreamor/memvault`, then install `memvault@memvault` from the plugin browser — the same [`plugins/memvault/`](plugins/memvault/) bundle; manual fallback in [integrations/codex/](integrations/codex/) | ✅ SessionStart hook — approve the bundled hook once in `/hooks` | ✅ Stop hook — approve in `/hooks`; opt-in via `MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` |
 | **QwenWork (千问办公)** | native plugin: `cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault`, switch the `memvault` connector on in 设置 → 专家套件, then `sh integrations/qwenwork/install.sh` for the lifecycle hooks (host-level on the opencode engine; the plugin's own hooks serve the qwencode engine) — see [integrations/qwenwork/](integrations/qwenwork/) | ✅ SessionStart host hook | ✅ Stop host hook, enable with `MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` |
 | **Qoder** | install the repo as a Qoder plugin ([`.qoder-plugin/`](.qoder-plugin/plugin.json) — MCP server, 4 skills, 4 commands), then `sh integrations/qoder/install.sh` for the lifecycle hooks (host-level on purpose: the repo root is also Grok Build's plugin root) — see [integrations/qoder/](integrations/qoder/) | ✅ SessionStart host hook | ✅ Stop host hook, enable with `MEMVAULT_HOOK_EXTRACT=1` / `MEMVAULT_HOOK_OUTCOME=1` |
 
 ⚠️ = the host has no injection hooks; recall is rule-driven (the agent calls `session_start` once) with the bundled canonical rule text.
 
-**Tier 2 — paste an MCP snippet.** Strict-JSON registrations with per-host identities in [integrations/mcp-clients/](integrations/mcp-clients/) (target paths in its [README](integrations/mcp-clients/README.md)): Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop · QwenWork (千问办公).
+**Tier 2 — paste an MCP snippet.** Strict-JSON registrations with per-host identities in [integrations/mcp-clients/](integrations/mcp-clients/) (target paths in its [README](integrations/mcp-clients/README.md)): Cursor · Windsurf · Cline/Roo · Continue · Zed · JetBrains AI/Junie · VS Code (Copilot Chat) · Claude Desktop. QwenWork's `qwenwork.json` remains only as a plugin-less fallback; the supported path is the native plugin in Tier 1.
 
-**Tier 3 — native manifests.** Grok Build (`grok plugin install dreamor/memvault --trust`), the Hermes Python plugin ([integrations/hermes/](integrations/hermes/), `pre_llm_call` recall + extraction helper) and the pi extension (`pi-extension/`, declared by the root `package.json` `pi` manifest; `pi install git:github.com/dreamor/memvault`) ship in-repo; OpenClaw and Swival consume the generated root `skills/` (also exported to `.openclaw/skills/`); Devin stays a manual recipe in [integrations/README.md](integrations/README.md).
+**Tier 3 — native manifests.** Grok Build (`grok plugin install dreamor/memvault --trust`), the Hermes Python plugin ([integrations/hermes/](integrations/hermes/), native `pre_llm_call` recall + opt-in `on_session_end` extraction from Hermes' `state.db`; install with `hermes plugins install dreamor/memvault/integrations/hermes --force --enable`) and the pi extension (`pi-extension/`, declared by the root `package.json` `pi` manifest; `pi install git:github.com/dreamor/memvault`) ship in-repo. OpenClaw installs the generated skills per skill (`openclaw skills install ./skills/memvault-recall --as memvault-recall`) or from a workspace `skills/` — it does **not** auto-discover `.openclaw/skills`; Swival installs into project `.swival/skills/` and `--global` is only staging. Devin Local uses `.devin/mcp_config.json`, while Devin Cloud needs a reachable (tunnel/LAN/public) MCP URL — see [integrations/README.md](integrations/README.md).
 
 **Tier 4 — instruction-only rule copies.** Canonical text + `scripts/gen-rule-copies.sh` (parity-checked in CI) produce `AGENTS.md`/`CLAUDE.md` blocks, `.cursor/rules/`, `.clinerules/`, `.kiro/steering/`, Junie guidelines; `memvault-cli sync --watch` keeps them fresh from the store.
 
