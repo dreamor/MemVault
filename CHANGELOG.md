@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   question-only turns and terse chat fragments as episode tasks. Codex
   response-annotation comments stay available as user feedback, but a Stop
   hook can no longer turn them into `[success]` episodes.
+- Automatically inferred episodes are now capped per host session at
+  `MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR` (default 5, `0` disables) within a
+  rolling hour. Explicit `record_outcome` calls are not throttled, and the
+  existing same-request duplicate check still runs first.
+- Extracted facts about the local machine/toolchain (for example “the Codex CLI
+  is not installed on this machine”) are retained as reviewable observations,
+  but now carry `env:state` + `review:required` and a confidence discount so a
+  user assertion about one environment cannot silently become trusted global
+  truth.
 
 ### Changed
 
