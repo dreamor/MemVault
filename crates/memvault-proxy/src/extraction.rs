@@ -245,7 +245,9 @@ impl ResponseExtractor {
         let provider = self.embedder.get_timeout(EMBED_WRITE_WAIT).await;
         let expects_vector = self.embedder.expects_embedding().await;
 
-        for e in extracted.iter().take(self.config.max_per_response) {
+        for candidate in extracted.iter().take(self.config.max_per_response) {
+            let mut e = candidate.clone();
+            memvault_core::extractor::apply_environment_fact_review(&mut e);
             if e.confidence < self.config.min_confidence {
                 skipped += 1;
                 continue;
@@ -270,6 +272,7 @@ impl ResponseExtractor {
             mem.tags.push(format!("source:{source}"));
             mem.tags.push(format!("method:{method}"));
             mem.confidence = e.confidence;
+            memvault_core::extractor::apply_fact_validity(&e, &mut mem);
             mem.ai_generated = true;
             mem.human_reviewed = false;
             mem.layer = match e.priority {
@@ -695,6 +698,46 @@ mod tests {
         let all = store.list(None, 100, 0).await.unwrap();
         assert!(all[0].tags.contains(&"source:user".to_string()));
         assert!(!all[0].tags.contains(&"review:required".to_string()));
+    }
+
+    #[tokio::test]
+    async fn environment_facts_are_saved_for_review_with_env_tag() {
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        let llm = Arc::new(StubLlmExtractor::returning(vec![ExtractedMemory {
+            content: "The user's local environment does not have the Codex CLI installed".into(),
+            instruction: None,
+            memory_type: MemoryType::Fact,
+            priority: Priority::Reference,
+            tags: vec!["environment".into()],
+            confidence: 0.9,
+        }]));
+        let extractor = ResponseExtractor::new(store.clone(), ExtractionConfig::default())
+            .with_llm_extractor(llm);
+
+        let result = extractor
+            .extract_and_save_contextual(
+                Some("The Codex CLI is not installed on my machine"),
+                "",
+                "test-agent",
+            )
+            .await;
+        assert_eq!(result.saved, 1);
+
+        let all = store.list(None, 100, 0).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].memory_type, MemoryType::Fact);
+        assert!(
+            all[0]
+                .tags
+                .contains(&memvault_core::extractor::ENVIRONMENT_FACT_TAG.to_string())
+        );
+        assert!(
+            all[0]
+                .tags
+                .contains(&memvault_core::extractor::REVIEW_REQUIRED_TAG.to_string())
+        );
+        assert!((all[0].confidence - 0.81).abs() < 1e-9);
+        assert!(!all[0].human_reviewed);
     }
 
     /// An LLM failure must not break extraction: it falls back to the

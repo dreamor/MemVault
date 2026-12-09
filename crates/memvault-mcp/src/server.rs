@@ -1134,6 +1134,7 @@ impl MemVaultMcp {
         // outcome's lesson is not distilled or judged a second time.
         let duplicate_of = recorded.duplicate_of.clone();
         let is_duplicate = duplicate_of.is_some();
+        let throttled = recorded.throttled;
         let llm = self.llm_extractor.get().await;
 
         // Reflection: failures/partials get a lesson distilled (LLM when
@@ -1187,16 +1188,19 @@ impl MemVaultMcp {
         }
 
         let result = serde_json::json!({
-            "status": if is_duplicate { "duplicate" } else { "recorded" },
+            "status": if throttled { "throttled" } else if is_duplicate { "duplicate" } else { "recorded" },
             "id": recorded.memory.id,
             "outcome": recorded.memory.content,
             "embedded": recorded.embedded,
             "duplicate_of": duplicate_of,
+            "throttled": throttled,
             "lesson": lesson_json,
             "effectiveness_judged": effectiveness_judged,
             "flagged_skills": recorded.flagged_skills,
             "skill_draft_id": recorded.skill_draft_id,
-            "note": if is_duplicate {
+            "note": if throttled {
+                "automatic episode budget reached for this session — no episode written"
+            } else if is_duplicate {
                 "outcome already recorded for this session — no duplicate written"
             } else {
                 match status {
