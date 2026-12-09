@@ -6,6 +6,12 @@ The `dsh`/Cordis API surface it relies on (`ctx.systemPrompt.section()`,
 `session/event` payloads, `Plugin.Object` resolution) was verified against
 the actual `deepseek-harness` source, not secondhand docs.
 
+The installable-bundle contract was also cross-checked against the
+[`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+contribution rules: `package.json` declares `dsh.bundle.patch`, and that patch
+uses `insert:` because `memvault` does not exist in an earlier layer. Both
+match the listing's required shape.
+
 ## What it does
 
 - **Auto-injection**: keeps `memory://session-inject` cached and registers it

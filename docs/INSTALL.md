@@ -202,7 +202,7 @@ configs keep every other MCP server intact.
 
 The picker covers every host with a maintained integration: Claude Code,
 Codex CLI, Gemini CLI, Antigravity, OpenCode, Claude Desktop, Cursor, VS Code (Copilot
-Chat), Windsurf, Cline/Roo Code, Continue, Zed, JetBrains AI/Junie, QwenWork,
+Chat), Cline/Roo Code, Continue, Zed, JetBrains AI/Junie, QwenWork,
 Qoder, DeepSeek Harness (dsh), Obsidian, Grok Build, pi, Hermes Agent,
 OpenClaw, Swival and Devin. Hosts with a native file layout or CLI are
 automated where the host exposes a stable non-interactive install path; GUI
@@ -351,7 +351,11 @@ Start the server with `--transport sse --port 3777` and point the client at:
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) is
 an open-source agent harness built on the **Cordis** plugin meta-framework
 ("everything is a plugin"). Both integration paths below were validated against
-the real dsh source and a real runtime — pick one.
+the real dsh source and a real runtime — pick one. The published bundle's
+`package.json` (`dsh.bundle.patch`) and `cordis.patch.yml` (`insert:` form)
+were additionally checked against
+[`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)'s
+contribution contract.
 
 **Option A: zero code, as long as tools are callable**
 
@@ -943,15 +947,26 @@ Beyond the generic MCP configs above, one-command native plugins exist for:
   hooks. Only the connector toggle is manual; the plugin's `.mcp.json` supplies
   the MCP server. See §2.3.1 and
   [`integrations/qwenwork/README.md`](../integrations/qwenwork/README.md).
-- **Cursor / Windsurf / Cline / Continue / Zed / JetBrains / VS Code / Claude
-  Desktop**:
+- **Hermes Agent**: `hermes plugins install
+  dreamor/memvault/integrations/hermes --force --enable`. This is a native
+  Python plugin, not an MCP process: `pre_llm_call` recalls once per session
+  and `on_session_end` extraction is opt-in with `MEMVAULT_HOOK_EXTRACT=1`.
+  It calls the local REST backend (`http://127.0.0.1:3777` by default). See
+  [AGENT-INSTALL.md §3](AGENT-INSTALL.md#3-register-this-host-as-an-mcp-client)
+  and [`integrations/hermes/README.md`](../integrations/hermes/README.md).
+- **DeepSeek Harness (dsh)**: `dsh plugin --profile <name> add
+  @dreamor/dsh-memvault`. The package declares `dsh.bundle.patch` and ships a
+  `cordis.patch.yml` with the required `insert:` form. See §2.5 above for the
+  zero-code MCP route and the deep-integration plugin.
+- **Cursor / Cline / Continue / Zed / JetBrains / VS Code / Claude Desktop**:
   paste the matching snippet from `integrations/mcp-clients/`. Each engine
   distinguishes identity via `MEMVAULT_AGENT_ID` while sharing the same memory
   store. VS Code Copilot uses workspace-root `.mcp.json`, not the deprecated
   `.vscode/mcp.json`.
 - **Devin**: `memvault-cli agents install` writes `.devin/mcp_config.json` and
   `.devin/rules/memvault.md` for Devin CLI / Devin Local. Devin Cloud needs a
-  reachable tunnel/LAN/public URL.
+  reachable tunnel/LAN/public URL. Windsurf is now part of Devin Desktop, so it
+  uses the Devin configuration rather than a separate snippet.
 
 The remaining maintained hosts — Qoder, Obsidian, Grok Build, pi, OpenClaw and
 Swival — are covered by `memvault-cli agents install`; their host-specific
