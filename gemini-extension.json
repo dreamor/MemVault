@@ -5,8 +5,12 @@
   "contextFileName": "plugins/memvault/rules/memvault.md",
   "mcpServers": {
     "memvault": {
-      "command": "memvault-mcp",
-      "args": ["--transport", "stdio"]
+      "command": "${extensionPath}/plugins/memvault/bin/memvault-mcp-launcher",
+      "args": ["--transport", "stdio"],
+      "cwd": "${extensionPath}",
+      "env": {
+        "MEMVAULT_AGENT_ID": "gemini"
+      }
     }
   }
 }

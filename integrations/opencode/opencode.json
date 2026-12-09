@@ -1,11 +1,15 @@
 {
-  "$comment": "Template — merge these keys into your project's opencode.json. `plugin` points at this checkout's .mjs (use an absolute path, or an npm package when published); `mcp` registers the MemVault router for on-demand tools.",
-  "plugin": ["/absolute/path/to/memvault/integrations/opencode/plugins/memvault.mjs"],
+  "$comment": "Template — merge these keys into your project's opencode.json. OpenCode 2.x requires `plugins` (plural) and a plugin *directory*; `mcp.servers` registers the MemVault router for on-demand tools.",
+  "plugins": ["/absolute/path/to/memvault/integrations/opencode/plugins/memvault"],
   "mcp": {
-    "memvault": {
-      "type": "local",
-      "command": ["memvault-mcp", "--transport", "stdio"],
-      "enabled": true
+    "servers": {
+      "memvault": {
+        "type": "local",
+        "command": ["memvault-mcp", "--transport", "stdio"],
+        "environment": {
+          "MEMVAULT_AGENT_ID": "opencode"
+        }
+      }
     }
   }
 }

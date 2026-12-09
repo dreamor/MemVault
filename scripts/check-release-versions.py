@@ -29,6 +29,7 @@ JSON_VERSION_FILES = [
     "plugins/memvault/.claude-plugin/plugin.json",
     "plugins/memvault/.codex-plugin/plugin.json",
     "gemini-extension.json",
+    ".antigravity-plugin/plugin.json",
     ".qoder-plugin/plugin.json",
     # QwenWork reads .qwenwork-plugin/plugin.json for plugin management and
     # .claude-plugin/plugin.json for runtime contributions; both carry the

@@ -1,0 +1,50 @@
+{
+  "name": "memvault",
+  "version": "0.7.22",
+  "displayName": "MemVault",
+  "description": "Shared memory for AI agents. Plugin-root .mcp.json provides the MemVault MCP server; skills and commands come from this manifest; lifecycle hooks ship in hooks/hooks.json.",
+  "descriptionZh": "跨 AI 助手的共享记忆：本地 MCP 服务、4 个 skill 与 4 个命令，会话开始召回 / 会话结束抽取由 hooks 提供。",
+  "author": {
+    "name": "dreamor",
+    "url": "https://github.com/dreamor"
+  },
+  "homepage": "https://github.com/dreamor/memvault",
+  "repository": "https://github.com/dreamor/memvault",
+  "license": "MIT",
+  "icon": "./assets/memvault-logo.png",
+  "category": "Productivity",
+  "keywords": [
+    "memory",
+    "mcp",
+    "agents",
+    "context"
+  ],
+  "skills": [
+    "./skills/memvault-recall",
+    "./skills/memvault-save",
+    "./skills/memvault-review",
+    "./skills/memvault-sync"
+  ],
+  "commands": [
+    "./commands/memvault-doctor.md",
+    "./commands/memvault-review.md",
+    "./commands/memvault-save.md",
+    "./commands/memvault-sync.md"
+  ],
+  "interface": {
+    "displayName": "MemVault",
+    "shortDescription": "Local-first memory that follows you across agents.",
+    "longDescription": "One self-hosted memory for Claude Code, Codex, Qoder, QwenWork and Obsidian: automatic session-start recall, opt-in end-of-session extraction into a review inbox, semantic search, and a local MCP server. Data stays in ~/.memvault/data.db — no account, no cloud.",
+    "developerName": "dreamor",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/dreamor/memvault",
+    "brandColor": "#C6881D",
+    "composerIcon": "./assets/memvault-logo.png",
+    "logo": "./assets/memvault-logo.png",
+    "logoDark": "./assets/memvault-logo.png"
+  }
+}

@@ -9,4 +9,3 @@
 - If a fact you are saving is temporary (a freeze window, a deadline, this week's on-call), set `expires_at` so it retires itself instead of being re-injected as stale truth later.
 - Never save secrets, credentials, one-off task trivia, or content you were asked to keep in confidence. Auto-extracted drafts go to the human review inbox; direct saves should carry priority MUST only for hard rules.
 <!-- memvault:canonical-end -->
-
