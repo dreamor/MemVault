@@ -68,6 +68,128 @@ fn env_threshold(name: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
+/// Hard floor for transcript-derived tasks. This runs before the LLM judge:
+/// annotation feedback, question-only turns and terse chat fragments are not
+/// tasks, no matter how many tool calls the host happened to emit afterwards.
+fn is_low_value_transcript_task(task: &str) -> bool {
+    let trimmed = task.trim();
+    if trimmed.is_empty()
+        || transcript::is_annotation_feedback(trimmed)
+        || transcript::is_acknowledgment(trimmed)
+    {
+        return true;
+    }
+    let compact_chars = trimmed.chars().filter(|c| !c.is_whitespace()).count();
+    let actionable = has_action_verb(trimmed);
+    if compact_chars < 4 && !actionable {
+        return true;
+    }
+    looks_like_question(trimmed) && !actionable
+}
+
+fn looks_like_question(text: &str) -> bool {
+    if text.contains('?') || text.contains('？') {
+        return true;
+    }
+    const QUESTION_MARKERS: &[&str] = &[
+        "吗",
+        "呢",
+        "是不是",
+        "对不对",
+        "是否",
+        "好不好",
+        "行不行",
+        "可以吗",
+        "怎么样",
+        "咋样",
+        "是什么",
+        "为什么",
+        "干嘛",
+        "如何",
+        "能否",
+        "可否",
+        "有没有",
+    ];
+    QUESTION_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+fn has_action_verb(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const ACTION_VERBS: &[&str] = &[
+        "修复",
+        "修改",
+        "实现",
+        "添加",
+        "新增",
+        "删除",
+        "移除",
+        "更新",
+        "重构",
+        "优化",
+        "验证",
+        "测试",
+        "部署",
+        "审查",
+        "审核",
+        "合并",
+        "提交",
+        "推送",
+        "运行",
+        "执行",
+        "检查",
+        "排查",
+        "核查",
+        "清理",
+        "配置",
+        "安装",
+        "升级",
+        "迁移",
+        "回滚",
+        "生成",
+        "发布",
+        "校对",
+        "分析",
+        "调研",
+        "整理",
+        "编写",
+        "重建",
+        "fix",
+        "implement",
+        "add",
+        "remove",
+        "update",
+        "refactor",
+        "verify",
+        "test",
+        "deploy",
+        "review",
+        "merge",
+        "commit",
+        "push",
+        "run",
+        "execute",
+        "check",
+        "investigate",
+        "clean",
+        "configure",
+        "install",
+        "upgrade",
+        "migrate",
+        "rollback",
+        "generate",
+        "publish",
+        "build",
+        "create",
+        "write",
+        "edit",
+        "analyze",
+        "research",
+        "audit",
+        "explain",
+    ];
+    ACTION_VERBS.iter().any(|verb| lower.contains(verb))
+}
+
 fn has_substance(evidence: &OutcomeEvidence, task: &str) -> bool {
     let signals = [
         (
@@ -338,8 +460,15 @@ pub fn evidence_from_transcript(raw: &str) -> OutcomeEvidence {
             ..Default::default()
         };
     };
-    let friction = friction::score_for_request(raw, &groups, group);
     let (tool_calls, assistant_work_events) = work_signal(raw, &groups, group);
+    if is_low_value_transcript_task(&task) {
+        return OutcomeEvidence {
+            terminal,
+            terminal_detail,
+            ..Default::default()
+        };
+    }
+    let friction = friction::score_for_request(raw, &groups, group);
     OutcomeEvidence {
         task: Some(task),
         retry_hits: signal(&friction, "retry"),
@@ -917,6 +1046,66 @@ mod tests {
         .join("\n");
         let ev = evidence_from_transcript(&raw);
         assert_eq!(ev.task.as_deref(), Some("add a login page"));
+    }
+
+    #[tokio::test]
+    async fn annotation_question_and_ack_event_prompts_never_become_outcomes() {
+        let annotation = concat!(
+            "# Response annotations:\n",
+            "<response-annotations>\n",
+            r#"[{"annotation":"这个货架数据是干嘛的？"}]"#,
+            "\n</response-annotations>"
+        );
+        for task in [annotation, "这个数据到底是干嘛的？", "改标注"] {
+            let raw = [
+                event_task_started("turn-chat", "composer"),
+                event_user_message("turn-chat", task),
+                work_row("chat-1"),
+                result_row("chat-1", 0),
+                work_row("chat-2"),
+                result_row("chat-2", 0),
+            ]
+            .join("\n");
+            let evidence = evidence_from_transcript(&raw);
+            assert_eq!(
+                evidence.task, None,
+                "chat fragment must not be selected as a task: {task}"
+            );
+            assert!(
+                infer_outcome_from_transcript(&raw, Some(&NoJudgeCalls))
+                    .await
+                    .is_none(),
+                "the LLM judge must never be called for chat fragments"
+            );
+        }
+    }
+
+    #[test]
+    fn actionable_event_prompt_survives_the_low_value_gate() {
+        let raw = [
+            event_task_started("turn-work", "composer"),
+            event_user_message("turn-work", "修复登录页提交后报 500 的问题"),
+            work_row("fix-1"),
+            result_row("fix-1", 0),
+        ]
+        .join("\n");
+        let evidence = evidence_from_transcript(&raw);
+        assert_eq!(
+            evidence.task.as_deref(),
+            Some("修复登录页提交后报 500 的问题")
+        );
+        assert!(evidence.outcome_provenance.is_some());
+    }
+
+    #[test]
+    fn low_value_task_floor_keeps_actionable_requests() {
+        assert!(is_low_value_transcript_task("改标注"));
+        assert!(is_low_value_transcript_task("这个货架数据是干嘛的？"));
+        assert!(is_low_value_transcript_task("用户批注：继续"));
+        assert!(!is_low_value_transcript_task(
+            "修复登录页提交后报 500 的问题"
+        ));
+        assert!(!is_low_value_transcript_task("deploy the checkout service"));
     }
 
     #[test]
