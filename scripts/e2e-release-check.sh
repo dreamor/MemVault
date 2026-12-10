@@ -92,6 +92,7 @@ print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=i
 WORK=$(mktemp -d)
 cleanup() {
     [ -n "${SRV_PID:-}" ] && kill "$SRV_PID" 2>/dev/null
+    [ -n "${AUTOPORT_PID:-}" ] && kill "$AUTOPORT_PID" 2>/dev/null
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -463,6 +464,65 @@ if H7_SMOKE=$(python3 -B "$ROOT/docs/experiments/tests/h7_server_smoke.py" --bin
 else
     bad "H7 isolated SQLite, skill injection, user-vault protection and cleanup" "$H7_SMOKE"
 fi
+
+# ══════════════════════════════════════════════════════════════════════════
+section "H8 auto-port runtime files and SIGTERM shutdown"
+# ══════════════════════════════════════════════════════════════════════════
+
+# The auto-port mode is what launchd/systemd and the installers use. Its two
+# user-visible contracts are the runtime files clients read to find the server
+# and a clean SIGTERM shutdown that releases the port; neither is observable
+# from an in-process unit test.
+AUTOPORT_HOME="$WORK/autoport"
+mkdir -p "$AUTOPORT_HOME"
+AUTOPORT_PORT=$(python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1]);s.close()")
+MEMVAULT_HOME="$AUTOPORT_HOME" MEMVAULT_EMBEDDING_PROVIDER=off \
+    "$MCP_BIN" --db "$AUTOPORT_HOME/data.db" --transport http --port "$AUTOPORT_PORT" --auto-port \
+    >/dev/null 2>&1 &
+AUTOPORT_PID=$!
+for _ in $(seq 1 60); do
+    curl -sf "http://127.0.0.1:$AUTOPORT_PORT/health" >/dev/null 2>&1 && break
+    sleep 0.5
+done
+if curl -sf "http://127.0.0.1:$AUTOPORT_PORT/health" >/dev/null 2>&1; then
+    ok "auto-port server becomes healthy"
+else
+    bad "auto-port server did not become healthy"
+fi
+
+if [ -f "$AUTOPORT_HOME/mcp.pid" ]; then
+    check "mcp.pid records the serving process" "$(cat "$AUTOPORT_HOME/mcp.pid")" "$AUTOPORT_PID"
+else
+    bad "mcp.pid was not written"
+fi
+if [ -f "$AUTOPORT_HOME/mcp.port" ]; then
+    check "mcp.port records the bound port" "$(cat "$AUTOPORT_HOME/mcp.port")" "$AUTOPORT_PORT"
+else
+    bad "mcp.port was not written"
+fi
+
+kill -TERM "$AUTOPORT_PID" 2>/dev/null
+STOPPED=0
+for _ in $(seq 1 100); do
+    if ! kill -0 "$AUTOPORT_PID" 2>/dev/null; then STOPPED=1; break; fi
+    sleep 0.1
+done
+[ "$STOPPED" -eq 1 ] && ok "SIGTERM exits the server" \
+    || bad "SIGTERM did not exit the server"
+wait "$AUTOPORT_PID" 2>/dev/null
+AUTOPORT_PID=
+
+PORT_FREE=0
+for _ in $(seq 1 100); do
+    if python3 - "$AUTOPORT_PORT" <<'PY' >/dev/null 2>&1
+import socket,sys
+s=socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.close()
+PY
+    then PORT_FREE=1; break; fi
+    sleep 0.1
+done
+[ "$PORT_FREE" -eq 1 ] && ok "shutdown releases the REST port" \
+    || bad "the REST port stayed bound after shutdown"
 
 # ══════════════════════════════════════════════════════════════════════════
 section "Summary"
