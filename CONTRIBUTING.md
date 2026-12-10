@@ -128,6 +128,11 @@ We use a PR-centric collaboration model:
 | `sh scripts/sync-agent-assets.sh` | Regenerate the CLI-embedded agent assets after editing canonical files |
 | `bash scripts/sync-dashboard-assets.sh` | Rebuild `dashboard/dist` and sync it into `crates/memvault-mcp/assets/web` (rust-embed input) |
 
+Cross-platform Rust tests are part of the gate, not an optional extra:
+`rust-windows` runs `memvault-core` / `memvault-cli` / `memvault-mcp` tests on
+every PR, and `.github/workflows/rust-nightly.yml` repeats them on macOS and
+Windows nightly. A change that only passes on Linux is not ready to merge.
+
 ### Environment Variables
 
 | Variable | Required | Description | Default |
