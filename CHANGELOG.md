@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Windows builds now fall back to `USERPROFILE` when `HOME` is unset, so `~/`
+  paths, the default database location, and agent import scans resolve to the
+  real user profile instead of the working directory.
+
 - Sensitive-content detection now recognizes GitHub, OpenAI, Slack and JWT
   token shapes plus Chinese `密码`/`口令`/`令牌` labels, and truncating a
   multi-byte snippet no longer panics mid-character.
