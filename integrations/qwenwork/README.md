@@ -81,6 +81,27 @@ cp -R integrations/qwenwork/plugin ~/.qwenworkcn/plugins-custom/memvault
 (设置 → 专家套件 → install from a local ZIP works too; the ZIP must contain the
 plugin directory or the plugin root at its top level.)
 
+#### The live plugin root is identity-scoped
+
+The `cp -R` above writes the legacy path. On builds with identity isolation the
+host reads the plugin from the **identity-scoped** root instead:
+
+```
+~/.qwenworkcn/plugins-custom/memvault                               # legacy
+~/.qwenworkcn/v2/1/identities/<identityId>/plugins-custom/memvault  # live
+```
+
+Updating only the legacy path leaves the host reporting the old version (seen
+2026-12-10: the host kept reporting 0.7.22 while the legacy tree already was
+0.8.0), so sync both. The identity root is in the host's post-install shape —
+keep it that way: write `.qoder-plugin/plugin.json` (a copy of the canonical
+`.qwenwork-plugin/plugin.json`) and `.claude-plugin/plugin.json`, leave
+`.qwenwork-format.json` untouched, and keep `.qwenwork-plugin/` **empty** (the
+host empties it after install). The staged copies under
+`~/Library/Application Support/QwenWorkCN/Cache/identity-extension-plugins-v5/<hash>/`
+are host-owned and never contain `.mcp.json` (runtime stager excludes it) — do
+not edit them.
+
 Then, in **设置 → 专家套件 → MemVault → 连接器**, switch on `memvault`. There is
 no agent-reachable API for that toggle, and the connector stays disabled until
 it is switched on. Start a new session afterwards: MCP tools, skills and
@@ -88,6 +109,33 @@ commands are resolved per session.
 
 Connector ids are global: two plugins declaring the same connector id make
 QwenWork disable one of them, so keep the server name `memvault` unique.
+
+#### When the connector page asks for an explicit MCP configuration
+
+`.mcp.json` is collected only at install/refresh time. When the host loses that
+definition — an identity-isolation migration re-created the plugin scope
+without it on 2026-12-10 — the connector still lists and still toggles, but the
+detail page shows **查看配置引导 / "Paste an explicit MCP configuration for the
+current identity"** and no MCP tools are exposed. Nothing is missing from the
+plugin tree; paste an explicit definition instead. Use an **absolute** command
+path: an explicit configuration does not get `cwd` = plugin root, so the
+relative `./bin/memvault-mcp-launcher` would not resolve.
+
+```json
+{
+  "mcpServers": {
+    "memvault": {
+      "type": "stdio",
+      "command": "/opt/homebrew/bin/memvault-mcp",
+      "args": ["--transport", "stdio"],
+      "env": { "MEMVAULT_AGENT_ID": "qwenwork" }
+    }
+  }
+}
+```
+
+Start a new session after saving; the tools then appear as
+`mcp__plugin:memvault:memvault__*`.
 
 **The plugin alone is not the whole integration.** It provides MCP, skills and
 commands on both engines, but on the opencode engine its lifecycle hooks are
