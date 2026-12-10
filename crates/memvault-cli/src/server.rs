@@ -803,10 +803,11 @@ mod tests {
         // TEST_ENV_LOCK so it cannot race any env-sensitive test here.
         let _guard = crate::TEST_ENV_LOCK.blocking_lock();
         let original = std::env::var_os("MEMVAULT_BIN");
-        unsafe { std::env::set_var("MEMVAULT_BIN", "/custom/memvault-mcp") }
+        let override_path = PathBuf::from("/custom").join(server_exe_name());
+        unsafe { std::env::set_var("MEMVAULT_BIN", &override_path) }
         assert_eq!(
             server_binary(),
-            Some(PathBuf::from("/custom/memvault-mcp")),
+            Some(override_path),
             "MEMVAULT_BIN must win over sibling/PATH lookup"
         );
         match original {

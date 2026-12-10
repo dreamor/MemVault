@@ -370,7 +370,10 @@ fn server_start_reports_missing_binary_cleanly() {
     let (out, err, ok) = run_env(&["server", "start", "--port", "47777"], &envs);
     assert!(!ok, "start with a missing binary must fail");
     let msg = format!("{out}{err}");
-    assert!(msg.contains("failed to start"), "message: {msg}");
+    assert!(
+        msg.contains("failed to start") || msg.contains("cannot find memvault-mcp"),
+        "message: {msg}"
+    );
     std::fs::remove_dir_all(home).ok();
 }
 

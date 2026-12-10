@@ -2582,9 +2582,7 @@ fn detect_for_agent(
         .find(|a| a.agent_key().eq_ignore_ascii_case(&req.agent))
         .ok_or_else(|| bad_request(format!("unknown agent: {}", req.agent)))?;
 
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = memvault_core::env_file::user_home().unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     // A caller-supplied `path` bypasses the adapter's default (home-relative)
@@ -2654,9 +2652,7 @@ async fn agent_import_scan(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiResponse<()>>)> {
     authenticate_admin(&state, &headers)?;
 
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = memvault_core::env_file::user_home().unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     let results: Vec<serde_json::Value> = memvault_core::agent_import::all_adapters()
@@ -4546,8 +4542,15 @@ mod tests {
         .expect("a busy port without --auto-port must error, not start serving")
         .expect_err("busy port must be an error without --auto-port");
         let msg = err.to_string().to_lowercase();
+        let is_addr_in_use = err
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
         assert!(
-            msg.contains("address already in use") || msg.contains("addr in use"),
+            is_addr_in_use
+                || msg.contains("address already in use")
+                || msg.contains("addr in use")
+                // Windows reports WSAEADDRINUSE with this wording.
+                || msg.contains("only one usage of each socket address"),
             "unexpected error: {msg}"
         );
     }

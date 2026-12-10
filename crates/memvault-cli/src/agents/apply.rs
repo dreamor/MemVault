@@ -611,4 +611,29 @@ mod tests {
         let report = apply_plan(&plan, false, false).expect("report");
         assert_eq!(report.failed.len(), 1);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_command_is_recorded_and_dry_run_never_spawns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("spawned");
+        let plan = InstallPlan::new(
+            "test",
+            "Test",
+            vec![InstallStep::RunCommand {
+                label: "mark".into(),
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), format!("touch {}", marker.display())],
+            }],
+        );
+
+        let dry = apply_plan(&plan, true, false).expect("dry run");
+        assert_eq!(dry.applied.len(), 1);
+        assert!(!marker.exists(), "a dry run must not spawn the command");
+
+        let applied = apply_plan(&plan, false, false).expect("apply");
+        assert!(applied.failed.is_empty());
+        assert_eq!(applied.applied.len(), 1);
+        assert!(marker.is_file(), "a real run must execute the command");
+    }
 }
