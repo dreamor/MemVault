@@ -4546,8 +4546,15 @@ mod tests {
         .expect("a busy port without --auto-port must error, not start serving")
         .expect_err("busy port must be an error without --auto-port");
         let msg = err.to_string().to_lowercase();
+        let is_addr_in_use = err
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
         assert!(
-            msg.contains("address already in use") || msg.contains("addr in use"),
+            is_addr_in_use
+                || msg.contains("address already in use")
+                || msg.contains("addr in use")
+                // Windows reports WSAEADDRINUSE with this wording.
+                || msg.contains("only one usage of each socket address"),
             "unexpected error: {msg}"
         );
     }

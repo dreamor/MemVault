@@ -780,7 +780,12 @@ mod tests {
                 let path = sessions.join(format!("rollout-2026-01-01-{host}.jsonl"));
                 std::fs::write(&path, "{\"type\":\"response_item\"}\n").unwrap();
                 if host == "host-stale" {
-                    std::fs::File::open(path)
+                    // Windows exposes `set_modified` through the file-time API,
+                    // which requires a handle opened for writing; a read-only
+                    // `File::open` fails with "Access is denied" there.
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(path)
                         .unwrap()
                         .set_modified(old)
                         .unwrap();
