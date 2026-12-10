@@ -4,19 +4,20 @@ This document targets server-side deployments of MemVault. Day-to-day CLI usage
 is covered in the [README](../README.md#cli-reference); install steps in
 [INSTALL.md](INSTALL.md).
 
+<!-- AUTO-GENERATED: binaries / start modes / ports / state files / health
+checks / REST endpoints derive from the binaries' main.rs, rest_api.rs,
+sse_server.rs, local_server.rs and cli/src/lib.rs; do not hand-edit. Regenerate
+with the update-docs skill after code changes. -->
 ## Architecture and binaries
 
 MemVault ships 3 binaries:
 
 | Binary | Purpose |
 |--------|---------|
-| `memvault-cli` | command-line management tool (43 subcommands incl. save / search / sync / backup / doctor / outcome / supersede / bench / forget / forget-log / import-skills / import-agent / ingest / checkpoints / restore / status / review / compliance-enqueue / compliance-finalize / as-of / init / propose-edit / withdraw-edit / revert-approval / resource / backfill-embeddings / reindex / migrate-to-markdown / update) |
+| `memvault-cli` | command-line management tool (44 subcommands — run `memvault-cli --help` for the authoritative list: save / outcome / search / list / as-of / init / agents / server / dashboard / review / delete / session-start / compliance-enqueue / compliance-finalize / resource / extract / dedup / promote / decay / forget / forget-log / backup / export / import / import-skills / export-skill / import-agent / ingest / confirm-read / backfill-embeddings / sync / reindex / migrate-to-markdown / checkpoints / restore / supersede / revert-approval / propose-edit / withdraw-edit / update / status / bench / eval-history / doctor) |
 | `memvault-mcp` | MCP Server (stdio / SSE / REST transports) |
 | `memvault-proxy` | MCP transparent proxy (upstream merge + memory injection + compliance tracking) |
 
-<!-- AUTO-GENERATED: start modes / ports / health checks / REST endpoints derive
-from rest_api.rs, sse_server.rs and the main.rs files; do not hand-edit. Regenerate
-with the update-docs skill after code changes. -->
 ## Start modes and ports
 
 ### memvault-mcp
@@ -24,26 +25,34 @@ with the update-docs skill after code changes. -->
 | Mode | Command | Port / endpoint |
 |------|---------|-----------------|
 | stdio (default) | `memvault-mcp --db ~/.memvault/data.db` | stdin/stdout |
-| SSE (multi-client) | `memvault-mcp --transport sse --port 3777` | `http://127.0.0.1:3777/mcp` |
-| REST API | `memvault-mcp --transport http --port 3777` (`rest` is a synonym) | `http://127.0.0.1:3777/` |
-| REST + Web Dashboard | `memvault-mcp --transport http --port 3777 --serve-web ./dashboard/dist` | frontend + `/api/*` on the same port |
+| SSE (MCP only) | `memvault-mcp --transport sse --port 3777` | `http://127.0.0.1:3777/mcp` |
+| REST API + Web Dashboard | `memvault-mcp --transport http --port 3777` (`rest` is a synonym) | `http://127.0.0.1:3777/` — `/api/*`, `/health`, `/metrics`, and the dashboard embedded in the binary |
+| REST + external dashboard build | `memvault-mcp --transport http --port 3777 --serve-web ./dashboard/dist` | same port; the directory overrides the embedded assets |
+| Auto-port service | `memvault-mcp --transport http --port 3777 --auto-port` | adopts a same/newer MemVault, replaces an older one, or scans forward through 3777–3877; records `mcp.port` (and `mcp.pid` when it owns the process) |
 
-> Default port is **3777** (override with `--port`). DB default path
-> `~/.memvault/data.db` (override with `--db`).
-> `--serve-web <dir>` hosts the static frontend (from `npm run build` in
-> `dashboard/`) at the REST port root (SPA routes fall back to `index.html`),
-> same-origin — no CORS. HTTP binds are fixed to `127.0.0.1`; there is no
-> `--bind` flag, so use a reverse proxy for remote access.
+> Default port is **3777** (override with `--port`). DB resolution is
+> `--db` > `MEMVAULT_DB` > `$MEMVAULT_HOME/data.db` > `~/.memvault/data.db`;
+> markdown mode uses `--markdown-dir` / `MEMVAULT_MARKDOWN_DIR` instead.
+> The Web Dashboard build is embedded in `memvault-mcp` (rust-embed, synced
+> from `dashboard/dist`), so plain `--transport http` already serves it at the
+> REST port root with SPA fallback to `index.html`, same-origin — no CORS.
+> `--serve-web <dir>` (or `MEMVAULT_SERVE_WEB=<dir>`, flag wins) replaces the
+> embedded build; `--transport sse` mounts only `/mcp`, with no REST API or
+> dashboard. `--env-file <path>` selects the env file (process env always wins).
+> All HTTP listeners bind `127.0.0.1` only; there is no `--bind` flag, so use a
+> reverse proxy (or Docker `--network host` on Linux) for remote access.
 
 ### memvault-proxy
 
 | Mode | Command | Port / endpoint |
 |------|---------|-----------------|
 | stdio (default) | `memvault-proxy --config ~/.memvault/proxy.yaml` | none |
-| SSE | `memvault-proxy --config ~/.memvault/proxy.yaml --transport sse --port 3778` | SSE / MCP |
+| SSE | `memvault-proxy --config ~/.memvault/proxy.yaml --transport sse --port 3778` | `http://127.0.0.1:3778/mcp`; `/health` liveness probe |
 
-The proxy's transport, port, DB and upstream MCP list are all configured in
-`proxy.yaml` (example: [proxy.example.yaml](../proxy.example.yaml)).
+The proxy's upstream topology and defaults live in `proxy.yaml` (example:
+[proxy.example.yaml](../proxy.example.yaml)). `--transport`, `--port`, `--db`,
+`--markdown-dir` and `--env-file` override the config at launch; the SSE
+listener binds `127.0.0.1` only (default port **3778**).
 
 ---
 
@@ -55,6 +64,8 @@ The proxy's transport, port, DB and upstream MCP list are all configured in
 | `~/.memvault/data.db` | SQLite database (memories / embedding cache / `memory_history` snapshot table) | **core data — must be persisted / backed up** |
 | `~/.memvault/agents.yaml` | Agent Registry (injection rules / optional API keys) | optional; defaults apply when absent |
 | `~/.memvault/proxy.yaml` | Proxy config (`memvault-proxy` only) | optional |
+| `$MEMVAULT_HOME/mcp.pid` / `mcp.port` | Runtime discovery for an auto-started REST server (`--auto-port`) | `mcp.port` records the bound or adopted port; `mcp.pid` only when this process owns the server; read by `memvault-cli server status\|stop` and hook helpers |
+| `$MEMVAULT_HOME/logs/mcp-<port>.log` | stdout/stderr of the supervised `server start` daemon | rotate/truncate as needed; not core data |
 | `$MEMVAULT_MARKDOWN_DIR/{id}.md` | Markdown backend: authoritative memory files | **core data** in `MEMVAULT_STORAGE_BACKEND=markdown` |
 | `$MEMVAULT_MARKDOWN_DIR/.memvault-forgotten.json` | Durable erase tombstone (content hashes only) | **must be backed up with the vault**; dropping it can resurrect forgotten ids |
 | `$MEMVAULT_MARKDOWN_DIR/.memvault-cache.db` | Rebuildable Markdown index | disposable; reindex rebuilds it |
@@ -74,14 +85,20 @@ The proxy's transport, port, DB and upstream MCP list are all configured in
 curl -s http://127.0.0.1:3777/health
 # ok (HTTP 200)
 
+# Readiness + identity: distinguishes a bound port from a ready embedder
+curl -s http://127.0.0.1:3777/api/health
+# {"status":"ok","service":"memvault-mcp","version":"0.8.0","embedding_ready":true,"embedding_expected":true}
+
 # memvault-proxy (SSE, port 3778) — JSON liveness probe; touches neither the DB nor MCP sessions
 curl -s http://127.0.0.1:3778/health
 # {"status":"ok","service":"memvault-proxy"} (HTTP 200)
 ```
 
-> The proxy `/health` endpoint exists for startup/supervisor readiness probes;
-> it reads no database and has no side effects, so it is safe to poll at high
-> frequency.
+> `/health` is the neutral load-balancer probe. `/api/health` adds `version`,
+> `embedding_ready` and `embedding_expected`; a lazy native embedder can still
+> be downloading after the port binds, so use `/api/health` for readiness and
+> `/health` for liveness. The proxy `/health` endpoint reads no database and has
+> no side effects, so it is safe to poll at high frequency.
 
 ### Metrics (Prometheus text format)
 
@@ -304,6 +321,13 @@ docker run -d --name memvault \
   lost on container recreation.
 - The image entrypoint is `tini`, which forwards SIGTERM to the MCP child.
 - It runs as the non-root user `memvault` (uid 10001).
+- The Web Dashboard build is baked into `memvault-mcp`; `--transport http`
+  already serves it at `/`. Use `--serve-web` / `MEMVAULT_SERVE_WEB` only to
+  override that build with an external `dist/`.
+- The server binds `127.0.0.1` inside the container. To reach the REST API
+  from the host, use `--network host` on Linux or front the loopback listener
+  with a reverse proxy; a plain `-p 3777:3777` mapping is not reachable because
+  the process does not listen on the container's external interface.
 
 ### Option B: binaries / source
 
