@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -2530,6 +2531,41 @@ struct AgentImportRequest {
     agent: String,
     path: Option<String>,
     namespace: Option<String>,
+    // Omitted by legacy callers to import all; an explicit selection never does.
+    candidate_ids: Option<Vec<String>>,
+}
+
+fn prepare_agent_import_memory(mem: &mut Memory, agent_key: &str, namespace: Option<&str>) {
+    mem.namespace = canonical_project_namespace(namespace.unwrap_or(&mem.namespace)).into_owned();
+    // Use the same ID after re-parsing, regardless of file enumeration order.
+    // Persist it as the memory ID so later previews still recognize the import
+    // after editing the saved text or when it falls outside the dedup window.
+    let identity = serde_json::json!([
+        agent_key,
+        mem.namespace,
+        mem.memory_type,
+        mem.content,
+        mem.instruction
+    ]);
+    mem.id = format!(
+        "agent-import-v1-{}",
+        memvault_core::forget::content_fingerprint(&identity.to_string())
+    );
+}
+
+async fn agent_import_already_saved(
+    store: &dyn MemoryStore,
+    dedup: &Deduplicator,
+    mem: &Memory,
+) -> memvault_core::error::Result<bool> {
+    match store.get(&mem.id).await {
+        Ok(_) => Ok(true),
+        Err(MemVaultError::NotFound(_)) => Ok(dedup
+            .check_duplicate(&mem.content, Some(&mem.namespace))
+            .await?
+            .is_some()),
+        Err(err) => Err(err),
+    }
 }
 
 type AdapterAndSource = (
@@ -2654,16 +2690,19 @@ async fn agent_import_preview(
     let dedup = Deduplicator::new(state.store.clone(), state.embedder.try_get().await);
 
     let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
     for c in outcome.candidates {
         let mut mem = c.memory;
-        if let Some(ns) = &req.namespace {
-            mem.namespace = ns.clone();
+        prepare_agent_import_memory(&mut mem, adapter.agent_key(), req.namespace.as_deref());
+        if !seen.insert(mem.id.clone())
+            || agent_import_already_saved(state.store.as_ref(), &dedup, &mem)
+                .await
+                .map_err(http_error)?
+        {
+            continue;
         }
-        let dup = dedup
-            .check_duplicate(&mem.content, Some(&mem.namespace))
-            .await
-            .map_err(http_error)?;
         candidates.push(serde_json::json!({
+            "candidate_id": mem.id,
             "content": mem.content,
             "instruction": mem.instruction,
             // serde wire casing, consistent with memory_to_json
@@ -2674,7 +2713,6 @@ async fn agent_import_preview(
             "namespace": mem.namespace,
             "raw_excerpt": c.raw_excerpt,
             "parse_confidence": format!("{:?}", c.confidence),
-            "duplicate_of": dup.map(|d| d.existing_id),
         }));
     }
 
@@ -2701,20 +2739,38 @@ async fn agent_import_run(
 
     let (adapter, detected) = detect_for_agent(&req)?;
     let outcome = adapter.parse(&detected);
-    let dedup = Deduplicator::new(state.store.clone(), state.embedder.try_get().await);
+    let mut requested = req
+        .candidate_ids
+        .map(|ids| ids.into_iter().collect::<HashSet<_>>());
+    if requested.as_ref().is_some_and(HashSet::is_empty) {
+        return Err(bad_request("select at least one import candidate".into()));
+    }
 
-    let mut imported = Vec::new();
-    let mut duplicates_skipped = 0usize;
+    let mut to_import = Vec::new();
     for c in outcome.candidates {
         let mut mem = c.memory;
-        if let Some(ns) = &req.namespace {
-            mem.namespace = ns.clone();
+        prepare_agent_import_memory(&mut mem, adapter.agent_key(), req.namespace.as_deref());
+        if requested.as_mut().is_none_or(|ids| ids.remove(&mem.id)) {
+            to_import.push(mem);
         }
-        let dup = dedup
-            .check_duplicate(&mem.content, Some(&mem.namespace))
+    }
+    // Validate every selected ID before writing anything if files changed since preview.
+    if requested.is_some_and(|ids| !ids.is_empty()) {
+        return Err(bad_request(
+            "import candidates changed; preview the source again".into(),
+        ));
+    }
+
+    let dedup = Deduplicator::new(state.store.clone(), state.embedder.try_get().await);
+    let mut imported = Vec::new();
+    let mut processed_candidate_ids = Vec::new();
+    let mut duplicates_skipped = 0usize;
+    for mut mem in to_import {
+        processed_candidate_ids.push(mem.id.clone());
+        if agent_import_already_saved(state.store.as_ref(), &dedup, &mem)
             .await
-            .map_err(http_error)?;
-        if dup.is_some() {
+            .map_err(http_error)?
+        {
             duplicates_skipped += 1;
             continue;
         }
@@ -2739,6 +2795,7 @@ async fn agent_import_run(
         "files_scanned": outcome.files_scanned,
         "files_skipped": skipped_files_json(&outcome.files_skipped),
         "imported": imported,
+        "processed_candidate_ids": processed_candidate_ids,
         "duplicates_skipped": duplicates_skipped,
     })))
 }
@@ -8062,7 +8119,7 @@ mod tests {
         let body: serde_json::Value = resp.json().await.unwrap();
         let candidates = body["data"]["candidates"].as_array().unwrap();
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0]["duplicate_of"], serde_json::Value::Null);
+        assert!(candidates[0]["candidate_id"].is_string());
 
         let resp = app
             .client
@@ -8141,6 +8198,82 @@ mod tests {
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["data"]["imported"].as_array().unwrap().len(), 0);
         assert_eq!(body["data"]["duplicates_skipped"], 1);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_agent_import_only_saves_selected_and_hides_it_on_preview() {
+        let app = spawn_app(false).await;
+        let dir = std::env::temp_dir().join(format!("memvault_select_import_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        let style = "# Style\nUse two spaces for indentation\n";
+        let deploy = "# Deploy\nPublish builds on Fridays\n";
+        std::fs::write(&file, format!("{style}\n{deploy}")).unwrap();
+
+        let source = serde_json::json!({ "agent": "codex", "path": dir.to_string_lossy() });
+        let preview = || {
+            app.client
+                .post(format!("{}/api/agents/import/preview", app.base))
+                .json(&source)
+        };
+        let run = |ids: serde_json::Value| {
+            let mut body = source.clone();
+            body["candidate_ids"] = ids;
+            app.client
+                .post(format!("{}/api/agents/import/run", app.base))
+                .json(&body)
+        };
+        let body: serde_json::Value = preview().send().await.unwrap().json().await.unwrap();
+        let candidates = body["data"]["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        let selected = candidates[0]["candidate_id"].as_str().unwrap();
+        let unselected = candidates[1]["candidate_id"].as_str().unwrap();
+
+        std::fs::write(&file, style).unwrap();
+        for ids in [
+            serde_json::json!([]),
+            serde_json::json!([selected, unselected]),
+        ] {
+            let response = run(ids).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        // A reorder keeps IDs stable, and submitting one ID never saves the other.
+        std::fs::write(&file, format!("{deploy}\n{style}")).unwrap();
+        let body: serde_json::Value = run(serde_json::json!([selected]))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let imported = body["data"]["imported"].as_array().unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0]["content"], candidates[0]["content"]);
+        assert_eq!(
+            body["data"]["processed_candidate_ids"],
+            serde_json::json!([selected])
+        );
+
+        let body: serde_json::Value = preview().send().await.unwrap().json().await.unwrap();
+        let remaining = body["data"]["candidates"].as_array().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["candidate_id"], unselected);
+        let body: serde_json::Value = run(serde_json::json!([selected]))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["data"]["duplicates_skipped"], 1);
+        assert_eq!(
+            body["data"]["processed_candidate_ids"],
+            serde_json::json!([selected])
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }

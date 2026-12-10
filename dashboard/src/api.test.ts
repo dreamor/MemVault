@@ -362,11 +362,12 @@ describe("api.ts field mapping", () => {
       files_scanned: 1,
       files_skipped: [],
       imported: [],
+      processed_candidate_ids: ["candidate-1"],
       duplicates_skipped: 0,
     });
-    await runAgentImport({ agent: "codex" });
+    await runAgentImport({ agent: "codex", candidate_ids: ["candidate-1"] });
     body = JSON.parse(callFor("/api/agents/import/run").body as string);
-    expect(body).toEqual({ agent: "codex" });
+    expect(body).toEqual({ agent: "codex", candidate_ids: ["candidate-1"] });
   });
 
   it("getAgentProfiles GETs /api/agents and returns the redacted rows as-is", async () => {

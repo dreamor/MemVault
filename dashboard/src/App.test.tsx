@@ -707,7 +707,7 @@ describe("App — system tab", () => {
 });
 
 describe("App — data tab", () => {
-  function baseDataTabMock(extra: (url: string) => Response | null) {
+  function baseDataTabMock(extra: (url: string) => Response | Promise<Response> | null) {
     return (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/health")) return Promise.resolve(new Response("ok", { status: 200 }));
@@ -723,6 +723,24 @@ describe("App — data tab", () => {
       return Promise.resolve(jsonResponse({ ok: true, data: undefined }));
     };
   }
+
+  it("opens the file import picker from the keyboard", async () => {
+    fetchMock.mockImplementation(baseDataTabMock(() => null));
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/No memories stored yet/);
+    await user.click(screen.getByRole("button", { name: "Data" }));
+
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click");
+    try {
+      screen.getByRole("button", { name: "Import from file" }).focus();
+      await user.keyboard("{Enter}");
+      expect(picker).toHaveBeenCalledTimes(1);
+      expect(picker.mock.contexts[0]).toHaveAttribute("type", "file");
+    } finally {
+      picker.mockRestore();
+    }
+  });
 
   it("imports skills from pasted markdown and renders the result", async () => {
     const user = userEvent.setup();
@@ -819,6 +837,11 @@ describe("App — data tab", () => {
   });
 
   it("scans, previews, and imports from a detected agent", async () => {
+    let finishPreview!: () => void;
+    const previewPending = new Promise<void>((resolve) => { finishPreview = resolve; });
+    let previewFails = false;
+    let legacyPreview = true;
+    let importedFirst = false;
     fetchMock.mockImplementation(
       baseDataTabMock((url) => {
         if (url.includes("/api/agents/import/scan")) {
@@ -831,7 +854,10 @@ describe("App — data tab", () => {
           });
         }
         if (url.includes("/api/agents/import/preview")) {
-          return jsonResponse({
+          if (previewFails) {
+            return jsonResponse({ ok: false, error: "Source no longer exists" });
+          }
+          return previewPending.then(() => jsonResponse({
             ok: true,
             data: {
               agent_key: "codex",
@@ -839,7 +865,8 @@ describe("App — data tab", () => {
               files_scanned: 1,
               files_skipped: [],
               candidates: [
-                {
+                ...(!importedFirst ? [{
+                  candidate_id: legacyPreview ? undefined : "candidate-1",
                   content: "use 4-space indent",
                   instruction: null,
                   type: "fact",
@@ -849,9 +876,9 @@ describe("App — data tab", () => {
                   namespace: "global",
                   raw_excerpt: "use 4-space indent",
                   parse_confidence: "SectionSplit",
-                  duplicate_of: null,
-                },
+                }] : []),
                 {
+                  candidate_id: legacyPreview ? undefined : "candidate-2",
                   content: "guessed from an unconfirmed memory file",
                   instruction: null,
                   type: "fact",
@@ -861,13 +888,13 @@ describe("App — data tab", () => {
                   namespace: "global",
                   raw_excerpt: "guessed from an unconfirmed memory file",
                   parse_confidence: "Heuristic",
-                  duplicate_of: null,
                 },
               ],
             },
-          });
+          }));
         }
         if (url.includes("/api/agents/import/run")) {
+          importedFirst = true;
           return jsonResponse({
             ok: true,
             data: {
@@ -876,6 +903,7 @@ describe("App — data tab", () => {
               files_scanned: 1,
               files_skipped: [],
               imported: [{ id: "mem-x", content: "use 4-space indent" }],
+              processed_candidate_ids: ["candidate-1"],
               duplicates_skipped: 0,
             },
           });
@@ -896,19 +924,55 @@ describe("App — data tab", () => {
     expect(await screen.findByText("OpenAI Codex CLI")).toBeInTheDocument();
     expect(screen.getByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText(/not detected on this machine/)).toBeInTheDocument();
+    const sources = screen.getByText("Source files (1)").closest("details");
+    expect(sources).not.toHaveAttribute("open");
 
     await act(async () => {
       screen.getByRole("button", { name: "Preview" }).click();
     });
+    const previewing = screen.getByRole("button", { name: "Previewing…" });
+    expect(previewing).toBeDisabled();
+    expect(previewing).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => { finishPreview(); });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Update the MemVault server");
+    expect(screen.queryByRole("button", { name: /Import selected/ })).not.toBeInTheDocument();
+
+    legacyPreview = false;
+    await act(async () => {
+      screen.getByRole("button", { name: "Preview" }).click();
+    });
+    expect(screen.getByText(/OpenAI Codex CLI: 1 file\(s\) scanned, 2 candidate\(s\)/)).toHaveFocus();
     expect(await screen.findByText(/use 4-space indent/)).toBeInTheDocument();
     expect(screen.getByText(/guessed from an unconfirmed memory file/)).toBeInTheDocument();
     expect(screen.getByText("heuristic")).toBeInTheDocument();
 
-    await act(async () => {
-      screen.getByRole("button", { name: "Import 2 Candidate(s)" }).click();
-    });
+    const user = userEvent.setup();
+    const first = screen.getByRole("checkbox", { name: /use 4-space indent/ });
+    const second = screen.getByRole("checkbox", { name: /guessed from an unconfirmed/ });
+    expect(first).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Import selected (0)" })).toBeDisabled();
+    await user.click(first);
+    expect(second).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Import selected (1)" }));
     expect(await screen.findByText(/Imported 1 · skipped 0 duplicate/)).toBeInTheDocument();
-    expect(callFor("/api/agents/import/run").method).toBe("POST");
+    const run = callFor("/api/agents/import/run");
+    expect(run.method).toBe("POST");
+    expect(JSON.parse(run.body as string).candidate_ids).toEqual(["candidate-1"]);
+    expect(screen.queryByText(/use 4-space indent/)).not.toBeInTheDocument();
+    expect(second).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(screen.queryByText(/use 4-space indent/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: /guessed from an unconfirmed/ })).toBeInTheDocument();
+
+    previewFails = true;
+    await act(async () => {
+      screen.getByRole("button", { name: "Preview" }).click();
+    });
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Source no longer exists");
+    expect(error).toHaveFocus();
+    expect(screen.queryByText(/use 4-space indent/)).not.toBeInTheDocument();
   });
 });
 
@@ -1019,9 +1083,12 @@ describe("App — forget MUST confirmation gate", () => {
 });
 
 describe("App — agents tab", () => {
-  it("loads agent profiles (redacted) and per-namespace memory counts", async () => {
+  it("loads agent profiles and namespace counts, and previews one profile at a time", async () => {
+    let finishPreview!: (response: Response) => void;
+    const pendingPreview = new Promise<Response>((resolve) => { finishPreview = resolve; });
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith("/api/session/preview")) return pendingPreview;
       if (url.endsWith("/health")) return Promise.resolve(new Response("ok", { status: 200 }));
       if (url.includes("/api/inbox")) {
         return Promise.resolve(jsonResponse({ ok: true, data: { memories: [], total: 0 } }));
@@ -1076,6 +1143,20 @@ describe("App — agents tab", () => {
     expect(await screen.findByText("project:x")).toBeInTheDocument();
     const globalLabels = screen.getAllByText("global");
     expect(globalLabels.length).toBeGreaterThanOrEqual(2); // namespace_filter cell + namespace overview card
+
+    const profileTable = screen.getByRole("region", { name: "Agent Profiles" });
+    const preview = within(profileTable).getByRole("button", { name: "Preview" });
+    await userEvent.setup().click(preview);
+    expect(preview).toBeDisabled();
+    expect(JSON.parse(callFor("/api/session/preview").body as string).agent_id).toBe("default");
+    await act(async () => {
+      finishPreview(jsonResponse({
+        ok: true,
+        data: { agent_profile: "default", count: 0, format: "markdown", note: "Preview ready" },
+      }));
+    });
+    expect(await screen.findByText("Preview ready")).toBeInTheDocument();
+    expect(preview).toBeEnabled();
   });
 });
 

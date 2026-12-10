@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Dashboard agent import lets you select individual candidates and hides
+  memories already imported into the destination namespace.
+
+### Fixed
+
+- Narrow dashboard layouts keep wide tables scrollable within their sections,
+  fit the search controls, and place agent preview beside the agent ID.
+
+- Data and Agents dashboard actions now share the dashboard's button styles.
+  The file import picker is also keyboard-accessible.
+
+- Agent import previews now show loading feedback and bring the result or error
+  into view. Long source-file lists are collapsed by default.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added
