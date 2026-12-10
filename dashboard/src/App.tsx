@@ -310,6 +310,7 @@ function App() {
   const [exportFormat, setExportFormat] = useState<"json" | "markdown">("json");
   const [exportNamespace, setExportNamespace] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -327,9 +328,20 @@ function App() {
   const [agentScanError, setAgentScanError] = useState<string | null>(null);
   const [agentImportNamespace, setAgentImportNamespace] = useState("");
   const [agentImportPreview, setAgentImportPreview] = useState<AgentImportPreview | null>(null);
-  const [agentImportBusy, setAgentImportBusy] = useState(false);
+  const [agentImportSelected, setAgentImportSelected] = useState<Set<string>>(new Set());
+  const [agentPreviewingKey, setAgentPreviewingKey] = useState<string | null>(null);
+  const [agentImporting, setAgentImporting] = useState(false);
   const [agentImportError, setAgentImportError] = useState<string | null>(null);
   const [agentImportRunResult, setAgentImportRunResult] = useState<AgentImportRunResult | null>(null);
+  const agentPreviewResultRef = useRef<HTMLParagraphElement>(null);
+  const agentImportBusy = agentPreviewingKey !== null || agentImporting;
+
+  useEffect(() => {
+    if (!agentImportPreview && !agentImportError) return;
+    const result = agentPreviewResultRef.current;
+    result?.focus({ preventScroll: true });
+    result?.scrollIntoView?.({ block: "center" });
+  }, [agentImportPreview, agentImportError]);
 
   const [checkpointsFor, setCheckpointsFor] = useState<MemoryView | null>(null);
   const [quickEditFor, setQuickEditFor] = useState<MemoryView | null>(null);
@@ -681,39 +693,58 @@ function App() {
   }
 
   async function handleAgentPreview(agentKey: string) {
-    setAgentImportBusy(true);
+    setAgentPreviewingKey(agentKey);
+    setAgentImportPreview(null);
+    setAgentImportSelected(new Set());
+    setAgentImportError(null);
     setAgentImportRunResult(null);
     try {
       const result = await previewAgentImport({
         agent: agentKey,
         namespace: agentImportNamespace || undefined,
       });
+      if (result.candidates.some((candidate) => !candidate.candidate_id)) {
+        throw new Error(t("data.selectiveImportUnavailable"));
+      }
       setAgentImportPreview(result);
-      setAgentImportError(null);
     } catch (e) {
-      setAgentImportPreview(null);
       setAgentImportError(String(e));
     } finally {
-      setAgentImportBusy(false);
+      setAgentPreviewingKey(null);
     }
   }
 
+  function toggleAgentImportCandidate(id: string) {
+    setAgentImportSelected((selected) => {
+      const next = new Set(selected);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
   async function handleAgentImportRun() {
-    if (!agentImportPreview) return;
-    setAgentImportBusy(true);
+    if (!agentImportPreview || !agentImportSelected.size) return;
+    setAgentImporting(true);
+    setAgentImportError(null);
     try {
       const result = await runAgentImport({
         agent: agentImportPreview.agent_key,
         namespace: agentImportNamespace || undefined,
+        candidate_ids: [...agentImportSelected],
       });
       setAgentImportRunResult(result);
-      setAgentImportError(null);
+      const processed = new Set(result.processed_candidate_ids);
+      setAgentImportPreview({
+        ...agentImportPreview,
+        candidates: agentImportPreview.candidates.filter((candidate) => !processed.has(candidate.candidate_id)),
+      });
+      setAgentImportSelected(new Set());
       loadPendingReview();
       loadStats();
     } catch (e) {
       setAgentImportError(String(e));
     } finally {
-      setAgentImportBusy(false);
+      setAgentImporting(false);
     }
   }
 
@@ -1553,34 +1584,36 @@ function App() {
               {episodes.length === 0 ? (
                 <p className="empty">{t("episodic.empty")}</p>
               ) : (
-                <table className="episode-table">
-                  <thead>
-                    <tr>
-                      <th>{t("episodic.colTime")}</th>
-                      <th>{t("episodic.task")}</th>
-                      <th>{t("episodic.status")}</th>
-                      <th>{t("episodic.type")}</th>
-                      <th>{t("episodic.colCause")}</th>
-                      <th>{t("episodic.colLesson")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {episodes.map((ep) => (
-                      <tr key={ep.memory_id}>
-                        <td className="episode-time">
-                          {new Date(ep.occurred_at).toLocaleString()}
-                        </td>
-                        <td>{ep.task}</td>
-                        <td>
-                          <span className={`status-badge status-${ep.status}`}>{ep.status}</span>
-                        </td>
-                        <td>{ep.task_type ?? "—"}</td>
-                        <td>{ep.cause ?? "—"}</td>
-                        <td className="episode-lesson">{ep.lesson ?? "—"}</td>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label={t("episodic.listTitle", { count: episodes.length })}>
+                  <table className="episode-table">
+                    <thead>
+                      <tr>
+                        <th>{t("episodic.colTime")}</th>
+                        <th>{t("episodic.task")}</th>
+                        <th>{t("episodic.status")}</th>
+                        <th>{t("episodic.type")}</th>
+                        <th>{t("episodic.colCause")}</th>
+                        <th>{t("episodic.colLesson")}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {episodes.map((ep) => (
+                        <tr key={ep.memory_id}>
+                          <td className="episode-time">
+                            {new Date(ep.occurred_at).toLocaleString()}
+                          </td>
+                          <td>{ep.task}</td>
+                          <td>
+                            <span className={`status-badge status-${ep.status}`}>{ep.status}</span>
+                          </td>
+                          <td>{ep.task_type ?? "—"}</td>
+                          <td>{ep.cause ?? "—"}</td>
+                          <td className="episode-lesson">{ep.lesson ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </section>
           </div>
@@ -1601,6 +1634,7 @@ function App() {
                 ))}
               </select>
               <input
+                type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && doSearch()}
@@ -1908,7 +1942,7 @@ function App() {
                     </>
                   )}
                   {compliance.recent_sessions.length > 0 && (
-                    <div className="compliance-table-scroll">
+                    <div className="table-scroll">
                       <table className="compliance-table">
                         <thead>
                           <tr>
@@ -2068,7 +2102,7 @@ function App() {
             <section className="system-section">
               <h3>{t("system.doctor")}</h3>
               <p className="section-hint">{t("system.doctorHint")}</p>
-              <button onClick={handleRunDoctor} disabled={doctorRunning}>
+              <button className="action-button" onClick={handleRunDoctor} disabled={doctorRunning}>
                 {doctorRunning ? t("system.doctorScanning") : t("system.doctorRun")}
               </button>
               {doctorError && <p className="outcome-error" role="alert">{doctorError}</p>}
@@ -2122,13 +2156,25 @@ function App() {
                 </label>
               </div>
               <div className="detail-actions">
-                <button onClick={handleExport} disabled={exportBusy}>
+                <button className="action-button" onClick={handleExport} disabled={exportBusy}>
                   {exportBusy ? t("data.exporting") : t("data.export")}
                 </button>
-                <label className="file-import-btn">
+                <button
+                  type="button"
+                  className="action-button"
+                  onClick={() => importFileRef.current?.click()}
+                  disabled={importBusy}
+                >
                   {importBusy ? t("data.importing") : t("data.importFile")}
-                  <input type="file" accept="application/json" onChange={handleImportFile} disabled={importBusy} />
-                </label>
+                </button>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json"
+                  onChange={handleImportFile}
+                  disabled={importBusy}
+                  hidden
+                />
               </div>
               {importError && <p className="outcome-error" role="alert">{importError}</p>}
               {importResult && (
@@ -2139,7 +2185,7 @@ function App() {
             <section className="system-section">
               <h3>{t("data.backup")}</h3>
               <p className="section-hint">{t("data.backupHint")}</p>
-              <button onClick={handleBackup} disabled={backupBusy}>
+              <button className="action-button" onClick={handleBackup} disabled={backupBusy}>
                 {backupBusy ? t("data.creating") : t("data.createBackup")}
               </button>
             </section>
@@ -2161,7 +2207,7 @@ function App() {
                 <label className="checkbox-label">
                   <input type="checkbox" checked={skillApprove} onChange={(e) => setSkillApprove(e.target.checked)} />{t("data.approveImmediately")}</label>
               </div>
-              <button onClick={handleImportSkills} disabled={!skillMarkdown.trim() || skillBusy}>
+              <button className="action-button action-button--primary" onClick={handleImportSkills} disabled={!skillMarkdown.trim() || skillBusy}>
                 {skillBusy ? t("data.importing") : t("data.importSkillsBtn")}
               </button>
               {skillError && <p className="outcome-error" role="alert">{skillError}</p>}
@@ -2183,23 +2229,49 @@ function App() {
             <section className="system-section">
               <h3>{t("data.agentImport")}</h3>
               <p className="section-hint">{t("data.agentImportHint")}</p>
-              <button onClick={handleAgentScan} disabled={agentScanBusy}>
+              <div className="form-row">
+                <label>{t("data.namespaceOverride")}<input
+                    value={agentImportNamespace}
+                    disabled={agentImportBusy}
+                    onChange={(e) => {
+                      setAgentImportNamespace(e.target.value);
+                      setAgentImportPreview(null);
+                      setAgentImportError(null);
+                      setAgentImportRunResult(null);
+                    }}
+                    placeholder="global"
+                  />
+                </label>
+              </div>
+              <button className="action-button" onClick={handleAgentScan} disabled={agentScanBusy}>
                 {agentScanBusy ? t("data.scanning") : t("data.scanAgents")}
               </button>
               {agentScanError && <p className="empty">{agentScanError}</p>}
               {agentScanResults && (
-                <table className="capabilities-table">
+                <table className="capabilities-table agent-import-sources">
                   <tbody>
                     {agentScanResults.map((a) => (
                       <tr key={a.agent_key}>
                         <td className="capability-status"><span className={`status-badge ${a.found ? "status-success" : "status-partial"}`}>{a.found ? t("common.yes") : t("common.no")}</span></td>
                         <td>{a.display_name}</td>
                         <td className="capability-note">
-                          {a.found ? a.paths.join(", ") : t("data.notDetected")}
+                          {a.found ? (
+                            <details>
+                              <summary>{t("data.sourceFiles", { count: a.paths.length })}</summary>
+                              <ul>{a.paths.map((path) => <li key={path}>{path}</li>)}</ul>
+                            </details>
+                          ) : t("data.notDetected")}
                         </td>
                         <td>
                           {a.found && (
-                            <button onClick={() => handleAgentPreview(a.agent_key)} disabled={agentImportBusy}>{t("data.preview")}</button>
+                            <button
+                              className="action-button action-button--compact"
+                              onClick={() => handleAgentPreview(a.agent_key)}
+                              disabled={agentImportBusy}
+                              aria-busy={agentPreviewingKey === a.agent_key}
+                            >
+                              {agentPreviewingKey === a.agent_key ? t("data.previewing") : t("data.preview")}
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -2208,44 +2280,52 @@ function App() {
                 </table>
               )}
 
-              {agentImportError && <p className="outcome-error" role="alert">{agentImportError}</p>}
+              {agentImportError && (
+                <p ref={agentPreviewResultRef} tabIndex={-1} className="outcome-error" role="alert">{agentImportError}</p>
+              )}
 
               {agentImportPreview && (
                 <div className="extract-results">
-                  <div className="form-row">
-                    <label>{t("data.namespaceOverride")}<input
-                        value={agentImportNamespace}
-                        onChange={(e) => setAgentImportNamespace(e.target.value)}
-                        placeholder={agentImportPreview.candidates[0]?.namespace ?? "global"}
-                      />
-                    </label>
-                  </div>
-                  <p className="section-hint">{t("data.previewHint", { display: agentImportPreview.display_name, files: agentImportPreview.files_scanned, candidates: agentImportPreview.candidates.length })}</p>
+                  <p
+                    ref={agentImportError ? null : agentPreviewResultRef}
+                    tabIndex={-1}
+                    className="section-hint"
+                  >
+                    {t("data.previewHint", { display: agentImportPreview.display_name, files: agentImportPreview.files_scanned, candidates: agentImportPreview.candidates.length })}
+                  </p>
                   {agentImportPreview.candidates.length === 0 ? (
                     <p className="empty">{t("data.noCandidates")}</p>
                   ) : (
                     <>
                       <ul className="extract-candidate-list">
-                        {agentImportPreview.candidates.map((c, i) => (
-                          <li key={i} className="extract-candidate">
-                            <span className={`priority ${c.priority.toLowerCase()}`}>{c.priority}</span>
-                            <span className="type">{c.type}</span>
-                            {c.parse_confidence === "Heuristic" && (
-                              <span className="tag confidence-heuristic" title={t("data.heuristicTitle")}>
-                                {t("data.heuristic")}</span>
-                            )}
-                            {c.duplicate_of && <span className="tag">{t("data.duplicateOf", { id: c.duplicate_of })}</span>}
-                            {" "}
-                            {c.content}
+                        {agentImportPreview.candidates.map((c) => (
+                          <li key={c.candidate_id} className="extract-candidate agent-import-candidate">
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={agentImportSelected.has(c.candidate_id)}
+                                disabled={agentImportBusy}
+                                onChange={() => toggleAgentImportCandidate(c.candidate_id)}
+                              />
+                              <span>
+                                <span className={`priority ${c.priority.toLowerCase()}`}>{c.priority}</span>{" "}
+                                <span className="type">{c.type}</span>{" "}
+                                {c.parse_confidence === "Heuristic" && (
+                                  <span className="tag confidence-heuristic" title={t("data.heuristicTitle")}>
+                                    {t("data.heuristic")}</span>
+                                )}{" "}
+                                <span>{c.content}</span>
+                              </span>
+                            </label>
                           </li>
                         ))}
                       </ul>
                       <button
-                        className="approve"
+                        className="action-button action-button--primary"
                         onClick={handleAgentImportRun}
-                        disabled={agentImportBusy}
+                        disabled={agentImportBusy || !agentImportSelected.size}
                       >
-                        {agentImportBusy ? t("data.importing") : t("data.importCandidates", { count: agentImportPreview.candidates.length })}
+                        {agentImporting ? t("data.importing") : t("data.importCandidates", { count: agentImportSelected.size })}
                       </button>
                     </>
                   )}
@@ -2254,10 +2334,12 @@ function App() {
 
               {agentImportRunResult && (
                 <p className="section-hint">
-  {t("data.importRunPrefix", { count: agentImportRunResult.imported.length, skipped: agentImportRunResult.duplicates_skipped })}{" "}
-  <button onClick={() => setTab("review")}>{t("data.reviewTab")}</button>{" "}
-  {t("data.importRunSuffix")}
-</p>
+                  {t("data.importRunPrefix", { count: agentImportRunResult.imported.length, skipped: agentImportRunResult.duplicates_skipped })}{" "}
+                  <button className="action-button action-button--compact" onClick={() => setTab("review")}>
+                    {t("data.reviewTab")}
+                  </button>{" "}
+                  {t("data.importRunSuffix")}
+                </p>
               )}
             </section>
           </div>
@@ -2270,40 +2352,44 @@ function App() {
               <p className="section-hint">{t("agents.hint")}</p>
               {agentProfilesError && <p className="empty">{agentProfilesError}</p>}
               {agentProfiles && (
-                <table className="agents-table">
-                  <thead>
-                    <tr>
-                      <th>{t("agents.colId")}</th>
-                      <th>{t("episodic.type")}</th>
-                      <th>{t("agents.colDesc")}</th>
-                      <th>{t("agents.colMax")}</th>
-                      <th>{t("agents.colBudget")}</th>
-                      <th>{t("agents.colPriority")}</th>
-                      <th>{t("agents.colNamespace")}</th>
-                      <th>{t("agents.colExcluded")}</th>
-                      <th>{t("agents.colApiKey")}</th>
-                      <th>{t("data.preview")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {agentProfiles.map((p) => (
-                      <tr key={p.id}>
-                        <td><code>{p.id}</code></td>
-                        <td>{p.agent_type}</td>
-                        <td>{p.description || "—"}</td>
-                        <td>{p.inject_rules.max_memories}</td>
-                        <td>{p.inject_rules.token_budget}</td>
-                        <td>{p.inject_rules.priority_order.join(", ")}</td>
-                        <td>{p.inject_rules.namespace_filter.join(", ") || "—"}</td>
-                        <td>{p.inject_rules.exclude_types.join(", ") || "—"}</td>
-                        <td>{p.has_api_key ? "🔒" : "—"}</td>
-                        <td>
-                          <button onClick={() => handlePreviewSession(p.id)}>{t("data.preview")}</button>
-                        </td>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label={t("agents.title")}>
+                  <table className="agents-table">
+                    <thead>
+                      <tr>
+                        <th>{t("agents.colId")}</th>
+                        <th>{t("data.preview")}</th>
+                        <th>{t("episodic.type")}</th>
+                        <th>{t("agents.colDesc")}</th>
+                        <th>{t("agents.colMax")}</th>
+                        <th>{t("agents.colBudget")}</th>
+                        <th>{t("agents.colPriority")}</th>
+                        <th>{t("agents.colNamespace")}</th>
+                        <th>{t("agents.colExcluded")}</th>
+                        <th>{t("agents.colApiKey")}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {agentProfiles.map((p) => (
+                        <tr key={p.id}>
+                          <td><code>{p.id}</code></td>
+                          <td>
+                            <button className="action-button action-button--compact" onClick={() => handlePreviewSession(p.id)} disabled={previewBusy}>
+                              {t("data.preview")}
+                            </button>
+                          </td>
+                          <td>{p.agent_type}</td>
+                          <td>{p.description || "—"}</td>
+                          <td>{p.inject_rules.max_memories}</td>
+                          <td>{p.inject_rules.token_budget}</td>
+                          <td>{p.inject_rules.priority_order.join(", ")}</td>
+                          <td>{p.inject_rules.namespace_filter.join(", ") || "—"}</td>
+                          <td>{p.inject_rules.exclude_types.join(", ") || "—"}</td>
+                          <td>{p.has_api_key ? "🔒" : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
               {previewBusy && <p className="empty">{t("agents.loadingPreview")}</p>}
               {previewError && <p className="empty">{previewError}</p>}
@@ -2569,32 +2655,34 @@ function App() {
               {forgottenLogError && <p className="outcome-error" role="alert">{forgottenLogError}</p>}
               {forgottenLog && forgottenLog.length === 0 && <p className="settings-hint">{t("forget.logEmpty")}</p>}
               {forgottenLog && forgottenLog.length > 0 && (
-                <table className="forgotten-log-table">
-                  <thead>
-                    <tr>
-                      <th>{t("forget.colMemoryId")}</th>
-                      <th>{t("forget.colHash")}</th>
-                      <th>{t("detail.namespace")}</th>
-                      <th>{t("forget.colScope")}</th>
-                      <th>{t("forget.colReason")}</th>
-                      <th>{t("forget.colBy")}</th>
-                      <th>{t("forget.colAt")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {forgottenLog.map((e) => (
-                      <tr key={e.log_id}>
-                        <td>{e.memory_id}</td>
-                        <td>{e.content_hash.slice(0, 12)}…</td>
-                        <td>{e.namespace}</td>
-                        <td>{e.scope}</td>
-                        <td>{e.reason ?? ""}</td>
-                        <td>{e.requested_by}</td>
-                        <td>{new Date(e.erased_at).toLocaleString()}</td>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label={t("forget.logTitle")}>
+                  <table className="forgotten-log-table">
+                    <thead>
+                      <tr>
+                        <th>{t("forget.colMemoryId")}</th>
+                        <th>{t("forget.colHash")}</th>
+                        <th>{t("detail.namespace")}</th>
+                        <th>{t("forget.colScope")}</th>
+                        <th>{t("forget.colReason")}</th>
+                        <th>{t("forget.colBy")}</th>
+                        <th>{t("forget.colAt")}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {forgottenLog.map((e) => (
+                        <tr key={e.log_id}>
+                          <td>{e.memory_id}</td>
+                          <td>{e.content_hash.slice(0, 12)}…</td>
+                          <td>{e.namespace}</td>
+                          <td>{e.scope}</td>
+                          <td>{e.reason ?? ""}</td>
+                          <td>{e.requested_by}</td>
+                          <td>{new Date(e.erased_at).toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>

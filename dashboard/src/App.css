@@ -159,7 +159,7 @@ button, input, select, textarea { font-size: var(--fs-md); }
 .settings-field button,
 .outcome-form button,
 .search-bar button,
-.file-import-btn,
+.action-button,
 button.approve,
 button.reject,
 button.edit,
@@ -220,9 +220,7 @@ button.edit,
 .data-panel,
 .search-panel { --content-max: var(--content-narrow); }
 .settings-panel { --content-max: 680px; }
-/* Agents shares .system-panel but needs room for its wide registry table;
-   scroll it in place on narrow screens instead of pushing the page wide. */
-.agents-panel { --content-max: 1240px; overflow-x: auto; }
+.agents-panel { --content-max: 1240px; }
 
 /* List toolbar */
 .list-toolbar {
@@ -297,7 +295,7 @@ button.edit,
 .reviewed { font-size: var(--fs-micro); color: var(--approve); display: inline-flex; align-items: center; gap: 4px; }
 .score { font-size: var(--fs-micro); color: var(--text-dim); margin-left: auto; font-family: var(--font-mono); }
 
-.card-content { font-size: var(--fs-body); color: var(--text); margin-bottom: 7px; }
+.card-content { font-size: var(--fs-body); color: var(--text); margin-bottom: 7px; overflow-wrap: anywhere; }
 .tags { display: flex; gap: 5px; flex-wrap: wrap; }
 .tag {
   padding: 1px 9px;
@@ -307,7 +305,7 @@ button.edit,
   font-size: var(--fs-micro);
   color: var(--text-dim);
 }
-.card-meta { display: flex; gap: 12px; margin-top: 7px; font-size: var(--fs-micro); color: var(--text-faint); font-family: var(--font-mono); }
+.card-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px; font-size: var(--fs-micro); color: var(--text-faint); font-family: var(--font-mono); overflow-wrap: anywhere; }
 
 /* Search */
 .search-bar { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -323,7 +321,7 @@ button.edit,
   cursor: pointer;
 }
 
-.search-bar input {
+.search-bar input[type="text"] {
   flex: 1;
   min-width: 220px;
   padding: 9px 12px;
@@ -335,7 +333,7 @@ button.edit,
   font-family: inherit;
   transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease), background 0.18s var(--ease);
 }
-.search-bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
+.search-bar input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
 .search-bar button {
   padding: 9px 20px;
   background: linear-gradient(180deg, var(--accent), var(--accent-strong));
@@ -617,6 +615,7 @@ html[data-theme="light"] table.forgotten-log-table th, html[data-theme="light"] 
   border-left: 1px solid var(--border);
   padding: 28px 26px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   position: relative;
   box-shadow: var(--shadow-lift);
   animation: panelSlide 0.24s var(--ease);
@@ -631,7 +630,7 @@ html[data-theme="light"] table.forgotten-log-table th, html[data-theme="light"] 
   transition: background 0.18s var(--ease), color 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 .close-btn:hover, .icon-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
-.detail-panel h2 { margin-bottom: 20px; font-size: var(--fs-title); }
+.detail-panel h2 { margin-bottom: 20px; padding-inline-end: 30px; font-size: var(--fs-title); }
 
 /* Search mode control and other page consumers share the same compact selector. */
 .search-bar select,
@@ -665,14 +664,20 @@ code { font-family: var(--font-mono); }
 }
 .detail-field textarea, .data-panel textarea { font-family: var(--font-mono); font-size: var(--fs-md); line-height: 1.5; }
 .detail-actions {
-  display: flex; gap: 8px; margin-top: 24px; padding-top: 16px;
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; padding-top: 16px;
   border-top: 1px solid var(--border);
 }
-.detail-actions button { padding: 8px 20px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-md); }
-.detail-actions button:hover:not(:disabled) { border-color: var(--accent); color: #bfdbfe; }
-.detail-actions button:disabled { opacity: 0.4; cursor: default; }
-button.edit { background: linear-gradient(180deg, var(--accent), var(--accent-strong)); border-color: transparent; color: #fff; font-weight: 500; }
-button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+.detail-actions button,
+.action-button { padding: 8px 20px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-md); }
+.detail-actions button:hover:not(:disabled),
+.action-button:not(.action-button--primary):hover:not(:disabled) { border-color: var(--accent); color: #bfdbfe; }
+.detail-actions button:disabled,
+.action-button:disabled { opacity: 0.4; cursor: default; }
+.action-button--compact { padding: 6px 12px; }
+button.edit,
+.action-button--primary { background: linear-gradient(180deg, var(--accent), var(--accent-strong)); border-color: transparent; color: #fff; font-weight: 500; }
+button.edit:hover:not(:disabled),
+.action-button--primary:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 
 .empty { color: var(--text-dim); font-size: var(--fs-body); text-align: center; padding: 44px 0; }
 
@@ -690,7 +695,7 @@ button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 .compliance-section { margin-top: 24px; }
 .compliance-section h3 { margin-bottom: 8px; font-size: var(--fs-section); }
 .compliance-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 16px; }
-.compliance-table-scroll { overflow-x: auto; }
+.table-scroll { max-width: 100%; overflow-x: auto; }
 .compliance-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .compliance-table th, .compliance-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
 .compliance-table th { color: var(--text-dim); font-weight: 500; text-transform: uppercase; font-size: var(--fs-micro); letter-spacing: 0.5px; }
@@ -730,7 +735,11 @@ button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 /* Read-only capability list — previously unstyled, so its cells inherited the
    16px page default and ran larger than every other table. */
 .capabilities-table { border-collapse: collapse; font-size: var(--fs-md); }
-.capabilities-table td { padding: 7px 10px; vertical-align: middle; }
+.capabilities-table td { padding: 7px 10px; vertical-align: middle; overflow-wrap: anywhere; }
+.agent-import-sources { width: 100%; }
+.agent-import-sources td { padding-inline: 5px; }
+.agent-import-sources summary { cursor: pointer; }
+.agent-import-sources ul { margin: 4px 0 0; padding-inline-start: 16px; }
 .system-panel { display: flex; flex-direction: column; gap: 24px; }
 .system-section { display: block; }
 .system-section h3 { margin-bottom: 4px; font-size: var(--fs-section); }
@@ -792,9 +801,6 @@ button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 }
 .data-panel .form-row label.checkbox-label { flex-direction: row; align-items: center; }
 
-.file-import-btn { display: inline-flex; align-items: center; padding: 7px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-md); }
-.file-import-btn:hover { border-color: var(--accent); color: #bfdbfe; }
-.file-import-btn input[type="file"] { display: none; }
 .checkpoint-entry { display: flex; align-items: center; gap: 10px; }
 .checkpoint-entry span:first-child { flex: 1; }
 
@@ -804,6 +810,8 @@ button.edit:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
 .extract-candidate { padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--fs-md); background: var(--surface); transition: border-color 0.16s var(--ease); }
 .extract-candidate:hover { border-color: var(--border-strong); }
 .extract-candidate label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.agent-import-candidate label { align-items: flex-start; overflow-wrap: anywhere; }
+.agent-import-candidate input { flex: none; }
 
 .confidence-heuristic { background: rgba(251, 113, 133, 0.16); color: #fda4af; }
 
@@ -902,7 +910,7 @@ html[data-theme="light"] .memory-card.active { background: rgba(37, 99, 235, 0.0
 
 html[data-theme="light"] .detail-actions button:hover:not(:disabled),
 html[data-theme="light"] .pagination button:hover:not(:disabled),
-html[data-theme="light"] .file-import-btn:hover { color: #1d4ed8; }
+html[data-theme="light"] .action-button:not(.action-button--primary):hover:not(:disabled) { color: #1d4ed8; }
 
 html[data-theme="light"] .escalation-hint { color: #1d4ed8; }
 

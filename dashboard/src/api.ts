@@ -971,6 +971,7 @@ export interface SkippedFile {
 }
 
 export interface AgentImportCandidate {
+  candidate_id: string;
   content: string;
   instruction: string | null;
   type: string;
@@ -980,7 +981,6 @@ export interface AgentImportCandidate {
   namespace: string;
   raw_excerpt: string;
   parse_confidence: string;
-  duplicate_of: string | null;
 }
 
 export interface AgentImportPreview {
@@ -1005,6 +1005,7 @@ export interface AgentImportRunResult {
   files_scanned: number;
   files_skipped: SkippedFile[];
   imported: { id: string; content: string }[];
+  processed_candidate_ids: string[];
   duplicates_skipped: number;
 }
 
@@ -1014,6 +1015,7 @@ export async function runAgentImport(p: {
   agent: string;
   path?: string;
   namespace?: string;
+  candidate_ids: string[];
 }): Promise<AgentImportRunResult> {
   return await request<AgentImportRunResult>("POST", "/api/agents/import/run", p);
 }
