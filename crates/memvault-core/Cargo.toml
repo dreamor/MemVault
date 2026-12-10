@@ -40,6 +40,7 @@ fastembed = { version = "=7.1.0", default-features = false, features = ["ort-dow
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports", "async_futures", "async_tokio"] }
+proptest = "1"
 
 [[bench]]
 name = "search_bench"

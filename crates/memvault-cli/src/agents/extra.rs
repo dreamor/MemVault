@@ -1090,6 +1090,18 @@ mod tests {
         }
     }
 
+    fn temp_context() -> (tempfile::TempDir, InstallContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(&cwd).expect("project dir");
+        let ctx = InstallContext {
+            home: dir.path().to_path_buf(),
+            cwd,
+            force: false,
+        };
+        (dir, ctx)
+    }
+
     #[test]
     fn extra_registry_ids_are_unique() {
         let adapters = adapters();
@@ -1276,6 +1288,114 @@ mod tests {
             crate::agents::apply::apply_plan(&devin_plan, false, false).expect("apply devin");
         assert!(devin_report.failed.is_empty());
         assert_eq!(verify_devin(&ctx).status, "pending");
+    }
+
+    #[test]
+    fn qwenwork_and_qoder_plans_apply_and_verify() {
+        let (_dir, ctx) = temp_context();
+
+        assert_eq!(verify_qwenwork(&ctx).status, "missing");
+        let qwenwork_plan = plan_qwenwork(&ctx).expect("qwenwork plan");
+        let qwenwork_report =
+            crate::agents::apply::apply_plan(&qwenwork_plan, false, false).expect("apply qwenwork");
+        assert!(qwenwork_report.failed.is_empty(), "{qwenwork_report:?}");
+        assert_eq!(verify_qwenwork(&ctx).status, "pending");
+
+        assert_eq!(verify_qoder(&ctx).status, "missing");
+        let qoder_plan = plan_qoder(&ctx).expect("qoder plan");
+        let qoder_report =
+            crate::agents::apply::apply_plan(&qoder_plan, false, false).expect("apply qoder");
+        assert!(qoder_report.failed.is_empty(), "{qoder_report:?}");
+        assert_eq!(verify_qoder(&ctx).status, "pending");
+    }
+
+    #[test]
+    fn continue_verify_uses_dropin_then_yaml_fallback() {
+        let (_dir, ctx) = temp_context();
+        assert_eq!(verify_continue(&ctx).status, "missing");
+
+        let yaml = continue_config(&ctx);
+        std::fs::create_dir_all(yaml.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&yaml, "mcpServers:\n  - name: memvault\n").expect("write yaml");
+        assert_eq!(verify_continue(&ctx).status, "ok");
+
+        let dropin = continue_dropin(&ctx);
+        std::fs::create_dir_all(dropin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &dropin,
+            serde_json::json!({"mcpServers": {"memvault": {"command": "memvault-mcp"}}})
+                .to_string(),
+        )
+        .expect("write dropin");
+        assert_eq!(verify_continue(&ctx).status, "ok");
+    }
+
+    #[test]
+    fn zed_and_cline_verify_their_real_config_locations() {
+        let (_dir, ctx) = temp_context();
+        assert_eq!(verify_zed(&ctx).status, "missing");
+        let zed = zed_settings(&ctx);
+        std::fs::create_dir_all(zed.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &zed,
+            serde_json::json!({
+                "context_servers": {"memvault": {"command": "memvault-mcp"}}
+            })
+            .to_string(),
+        )
+        .expect("write zed");
+        assert_eq!(verify_zed(&ctx).status, "ok");
+
+        assert_eq!(verify_cline(&ctx).status, "missing");
+        let cline = cline_config(&ctx);
+        std::fs::create_dir_all(cline.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &cline,
+            serde_json::json!({"mcpServers": {"memvault": {"command": "memvault-mcp"}}})
+                .to_string(),
+        )
+        .expect("write cline");
+        assert_eq!(verify_cline(&ctx).status, "ok");
+    }
+
+    #[test]
+    fn devin_verify_distinguishes_malformed_missing_and_installed() {
+        let (_dir, ctx) = temp_context();
+        assert_eq!(verify_devin(&ctx).status, "missing");
+
+        let config = devin_mcp_config(&ctx);
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&config, "{not json").expect("write malformed");
+        assert_eq!(verify_devin(&ctx).status, "unknown");
+
+        std::fs::write(
+            &config,
+            serde_json::json!({"mcpServers": {"memvault": {"command": "memvault-mcp"}}})
+                .to_string(),
+        )
+        .expect("write config");
+        let without_rules = verify_devin(&ctx);
+        assert_eq!(without_rules.status, "pending");
+        assert!(without_rules.detail.contains("规则文件尚未安装"));
+
+        let rules = devin_rules_path(&ctx);
+        std::fs::create_dir_all(rules.parent().expect("parent")).expect("mkdir");
+        std::fs::write(rules, "rule").expect("write rule");
+        assert_eq!(verify_devin(&ctx).status, "pending");
+    }
+
+    #[test]
+    fn openclaw_verify_reports_each_missing_skill() {
+        let (_dir, ctx) = temp_context();
+        let missing = verify_openclaw(&ctx);
+        assert_eq!(missing.status, "missing");
+        assert!(missing.detail.contains("memvault-recall"));
+
+        for path in openclaw_skill_files(&ctx) {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, "skill").expect("write skill");
+        }
+        assert_eq!(verify_openclaw(&ctx).status, "pending");
     }
 
     #[test]

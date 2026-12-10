@@ -258,6 +258,206 @@ async fn scenario_export_import_rebuilds_search_index(
     );
 }
 
+/// Point-in-time reads must reconstruct the state the backend held before an
+/// update, include it in `list_as_of`, and return `None` before creation. The
+/// markdown backend can only guarantee this while its cache retains the
+/// snapshot chain; that is exactly the contract callers depend on between
+/// reindexes, so both backends must behave the same here.
+async fn scenario_point_in_time_reads(store: Arc<dyn MemoryStore>) {
+    let original = Memory::new(
+        MemoryType::Fact,
+        "the release train leaves at noon".to_string(),
+        Priority::Reference,
+        agent(),
+    );
+    let id = original.id.clone();
+    let before_create = chrono::Utc::now() - chrono::Duration::seconds(1);
+    store.save(original).await.unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let cutoff = chrono::Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let mut updated = store.get(&id).await.unwrap();
+    updated.content = "the release train leaves at midnight".to_string();
+    store.update(updated).await.unwrap();
+
+    let past = store
+        .get_as_of(&id, cutoff)
+        .await
+        .unwrap()
+        .expect("the memory existed at the cutoff");
+    assert_eq!(past.memory.content, "the release train leaves at noon");
+    assert_eq!(past.memory.id, id);
+    assert_eq!(past.as_of, cutoff);
+
+    let listed = store.list_as_of(cutoff, None, 100, 0).await.unwrap();
+    let listed = listed
+        .iter()
+        .find(|entry| entry.memory.id == id)
+        .expect("list_as_of must include the reconstructed memory");
+    assert_eq!(listed.memory.content, "the release train leaves at noon");
+
+    assert!(
+        store.get_as_of(&id, before_create).await.unwrap().is_none(),
+        "a memory must not exist before its creation instant"
+    );
+    assert_eq!(
+        store.get(&id).await.unwrap().content,
+        "the release train leaves at midnight",
+        "point-in-time reads must not change the live row"
+    );
+}
+
+/// A durable forget writes the audit row, then `purge` must erase both the
+/// live row and every restorable snapshot while leaving the audit trail
+/// intact. This is the destructive path most likely to differ between a
+/// transactional backend and one that also owns files.
+async fn scenario_purge_erases_history_but_keeps_audit(store: Arc<dyn MemoryStore>) {
+    let memory = Memory::new(
+        MemoryType::Fact,
+        "this fact will be permanently erased".to_string(),
+        Priority::Reference,
+        agent(),
+    );
+    let id = memory.id.clone();
+    store.save(memory).await.unwrap();
+
+    let entry = ForgottenLogEntry {
+        log_id: None,
+        memory_id: id.clone(),
+        content_hash: "test-content-hash".to_string(),
+        namespace: "global".to_string(),
+        priority: Priority::Reference,
+        visibility: Visibility::Scoped,
+        scope: ForgetScope::Manual,
+        reason: Some("cross-backend parity".to_string()),
+        requested_by: "cross-backend-test".to_string(),
+        must_override: false,
+        erased_at: chrono::Utc::now(),
+    };
+    store.record_forgotten(&entry).await.unwrap();
+    assert_eq!(
+        store.list_forgotten_log(Some(&id), 10).await.unwrap().len(),
+        1
+    );
+
+    store.purge(&id).await.unwrap();
+    assert!(store.get(&id).await.is_err(), "the live row must be gone");
+    assert!(
+        store.get_history_snapshot(&id).await.unwrap().is_none(),
+        "purge must erase every restorable snapshot"
+    );
+    let log = store.list_forgotten_log(Some(&id), 10).await.unwrap();
+    assert_eq!(log.len(), 1, "the audit trail must survive the purge");
+    assert_eq!(log[0].memory_id, id);
+}
+
+/// Snapshot sync must enumerate the same complete membership through both
+/// backends, page without skipping or duplicating rows, and report the same
+/// digest on every page.
+async fn scenario_sync_page_membership(store: Arc<dyn MemoryStore>) {
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let memory = Memory::new(
+            MemoryType::Fact,
+            format!("sync page fixture {index}"),
+            Priority::Reference,
+            agent(),
+        );
+        ids.push(memory.id.clone());
+        store.save(memory).await.unwrap();
+    }
+
+    let first = store.sync_page(None, 2, None).await.unwrap();
+    assert_eq!(first.total_count, 5);
+    assert_eq!(first.records.len(), 2);
+    assert!(first.has_more);
+    let cursor = first.next_cursor.expect("first page must have a cursor");
+
+    let second = store.sync_page(None, 2, Some(&cursor)).await.unwrap();
+    assert_eq!(second.total_count, 5);
+    assert_eq!(second.records.len(), 2);
+    assert!(second.has_more);
+    assert_eq!(second.membership_digest, first.membership_digest);
+
+    let cursor = second.next_cursor.expect("second page must have a cursor");
+    let third = store.sync_page(None, 2, Some(&cursor)).await.unwrap();
+    assert_eq!(third.total_count, 5);
+    assert_eq!(third.records.len(), 1);
+    assert!(!third.has_more);
+    assert!(third.next_cursor.is_none());
+    assert_eq!(third.membership_digest, first.membership_digest);
+
+    let mut seen: Vec<String> = first
+        .records
+        .into_iter()
+        .chain(second.records)
+        .chain(third.records)
+        .map(|memory| memory.id)
+        .collect();
+    seen.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(seen, ids, "pagination must cover every membership row once");
+}
+
+/// Episode records and procedural skill statistics live in the cache on the
+/// markdown backend, so a pass-through regression would be invisible to the
+/// storage-specific unit tests. Exercise them through the shared trait.
+async fn scenario_episode_and_skill_stats(store: Arc<dyn MemoryStore>) {
+    let episode_memory = Memory::new(
+        MemoryType::Episode,
+        "the deploy task failed because the migration was locked".to_string(),
+        Priority::Reference,
+        agent(),
+    );
+    let episode_id = episode_memory.id.clone();
+    store.save(episode_memory).await.unwrap();
+    let episode = EpisodeRecord {
+        memory_id: episode_id.clone(),
+        task: "deploy the service".to_string(),
+        task_type: Some("deploy".to_string()),
+        status: OutcomeStatus::Failure,
+        cause: Some("migration lock".to_string()),
+        lesson: None,
+        lesson_memory_id: None,
+        outcome_provenance: None,
+        occurred_at: chrono::Utc::now(),
+    };
+    store.record_episode(episode).await.unwrap();
+    let fetched = store.get_episode(&episode_id).await.unwrap();
+    assert_eq!(fetched.task, "deploy the service");
+    assert_eq!(fetched.status, OutcomeStatus::Failure);
+    let listed = store
+        .list_episodes(EpisodeFilter {
+            task_type: Some("deploy".to_string()),
+            ..EpisodeFilter::default()
+        })
+        .await
+        .unwrap();
+    assert!(listed.iter().any(|entry| entry.memory_id == episode_id));
+
+    let skill_memory = Memory::new(
+        MemoryType::Skill,
+        "skill: run migrations before deploying".to_string(),
+        Priority::Reference,
+        agent(),
+    );
+    let skill_id = skill_memory.id.clone();
+    store.save(skill_memory).await.unwrap();
+    store.record_skill_injection(&skill_id).await.unwrap();
+    store.record_skill_outcome(&skill_id, true).await.unwrap();
+    store.record_skill_outcome(&skill_id, false).await.unwrap();
+    let stats = store
+        .get_skill_stats(&skill_id)
+        .await
+        .unwrap()
+        .expect("stats");
+    assert_eq!(stats.injected_count, 1);
+    assert_eq!(stats.success_count, 1);
+    assert_eq!(stats.failure_count, 1);
+}
+
 #[tokio::test]
 async fn test_save_update_delete_consistent_on_sqlite() {
     scenario_save_update_delete_keeps_fts_consistent(sqlite_store().await).await;
@@ -458,5 +658,53 @@ async fn test_approve_supersede_consistent_on_sqlite() {
 async fn test_approve_supersede_consistent_on_markdown() {
     let (store, dir) = markdown_store("approve_supersede").await;
     scenario_approve_supersede_atomic_on_both_backends(store).await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn test_point_in_time_reads_on_sqlite() {
+    scenario_point_in_time_reads(sqlite_store().await).await;
+}
+
+#[tokio::test]
+async fn test_point_in_time_reads_on_markdown() {
+    let (store, dir) = markdown_store("point_in_time").await;
+    scenario_point_in_time_reads(store).await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn test_purge_erases_history_but_keeps_audit_on_sqlite() {
+    scenario_purge_erases_history_but_keeps_audit(sqlite_store().await).await;
+}
+
+#[tokio::test]
+async fn test_purge_erases_history_but_keeps_audit_on_markdown() {
+    let (store, dir) = markdown_store("purge_keeps_audit").await;
+    scenario_purge_erases_history_but_keeps_audit(store).await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn test_sync_page_membership_on_sqlite() {
+    scenario_sync_page_membership(sqlite_store().await).await;
+}
+
+#[tokio::test]
+async fn test_sync_page_membership_on_markdown() {
+    let (store, dir) = markdown_store("sync_page_membership").await;
+    scenario_sync_page_membership(store).await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn test_episode_and_skill_stats_on_sqlite() {
+    scenario_episode_and_skill_stats(sqlite_store().await).await;
+}
+
+#[tokio::test]
+async fn test_episode_and_skill_stats_on_markdown() {
+    let (store, dir) = markdown_store("episode_skill_stats").await;
+    scenario_episode_and_skill_stats(store).await;
     std::fs::remove_dir_all(dir).ok();
 }

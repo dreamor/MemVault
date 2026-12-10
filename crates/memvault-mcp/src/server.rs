@@ -3446,6 +3446,88 @@ mod tests {
         );
     }
 
+    /// `tools/list` is the only place a client learns how to call us. A tool
+    /// with a malformed schema is silently uncallable from well-behaved LLM
+    /// clients, so every advertised entry must be an object schema whose
+    /// `required` names all exist in `properties`.
+    #[test]
+    fn every_advertised_tool_has_a_valid_input_schema() {
+        let tools = MemVaultMcp::tool_router().list_all();
+        assert!(
+            tools.len() >= 20,
+            "the router must advertise the full memory surface, got {}",
+            tools.len()
+        );
+
+        let mut names = std::collections::BTreeSet::new();
+        for tool in &tools {
+            assert!(
+                names.insert(tool.name.to_string()),
+                "tool names must be unique: {}",
+                tool.name
+            );
+            let schema = &tool.input_schema;
+            assert_eq!(
+                schema.get("type").and_then(|value| value.as_str()),
+                Some("object"),
+                "{} must advertise an object schema: {schema:?}",
+                tool.name
+            );
+            let properties = schema
+                .get("properties")
+                .and_then(|value| value.as_object())
+                .unwrap_or_else(|| panic!("{} must advertise properties", tool.name));
+            if let Some(required) = schema.get("required").and_then(|value| value.as_array()) {
+                for field in required {
+                    let field = field
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{} has a non-string required entry", tool.name));
+                    assert!(
+                        properties.contains_key(field),
+                        "{} requires {field} but does not declare it in properties",
+                        tool.name
+                    );
+                }
+            }
+        }
+
+        for expected in [
+            "save_memory",
+            "search_memory",
+            "session_start",
+            "record_outcome",
+            "report_compliance",
+            "get_compliance_report",
+            "list_inbox",
+            "review_memory",
+        ] {
+            assert!(
+                names.contains(expected),
+                "missing advertised tool {expected}"
+            );
+        }
+
+        let required = |name: &str| -> Vec<String> {
+            tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .and_then(|tool| tool.input_schema.get("required"))
+                .and_then(|value| value.as_array())
+                .map(|fields| {
+                    fields
+                        .iter()
+                        .filter_map(|field| field.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_else(|| panic!("{name} must declare required fields"))
+        };
+        assert!(required("save_memory").contains(&"content".to_string()));
+        assert!(required("search_memory").contains(&"query".to_string()));
+        let outcome_required = required("record_outcome");
+        assert!(outcome_required.contains(&"task".to_string()));
+        assert!(outcome_required.contains(&"status".to_string()));
+    }
+
     struct InputContractEmbedder {
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
