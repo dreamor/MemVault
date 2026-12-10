@@ -1,0 +1,42 @@
+name: Rust nightly cross-platform
+
+# macOS runners cost roughly an order of magnitude more than Linux, so the
+# platform check that catches Unix-only assumptions runs nightly instead of on
+# every PR. Windows has its own per-PR gate in `ci.yml`; this workflow adds the
+# macOS half of the matrix (and repeats Windows so a nightly failure is visible
+# even when no PR touched Rust).
+on:
+  schedule:
+    # 18:00 UTC = 02:00 Asia/Shanghai.
+    - cron: '0 18 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: rust-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+permissions:
+  contents: read
+
+jobs:
+  rust-macos:
+    name: Rust tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p memvault-core -p memvault-cli -p memvault-mcp --all-features
+
+  rust-windows:
+    name: Rust tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p memvault-core -p memvault-cli -p memvault-mcp --all-features
