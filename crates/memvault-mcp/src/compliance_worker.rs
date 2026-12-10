@@ -719,6 +719,32 @@ mod tests {
 
     struct SlowJudge;
 
+    /// Restore a process-global variable after a test. Edition 2024 marks
+    /// `set_var`/`remove_var` unsafe; each test below owns a distinct key (or
+    /// the only reader of a fixed key), so the mutation cannot leak into a
+    /// parallel assertion.
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = std::env::var(key).ok();
+            unsafe { std::env::set_var(key, value) };
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
+
     #[async_trait]
     impl LlmExtractor for SlowJudge {
         async fn extract(&self, _context: &str) -> CoreResult<Vec<ExtractedMemory>> {
@@ -754,7 +780,12 @@ mod tests {
                 let path = sessions.join(format!("rollout-2026-01-01-{host}.jsonl"));
                 std::fs::write(&path, "{\"type\":\"response_item\"}\n").unwrap();
                 if host == "host-stale" {
-                    std::fs::File::open(path)
+                    // Windows exposes `set_modified` through the file-time API,
+                    // which requires a handle opened for writing; a read-only
+                    // `File::open` fails with "Access is denied" there.
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(path)
                         .unwrap()
                         .set_modified(old)
                         .unwrap();
@@ -922,6 +953,158 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    fn finalize_job(path: Option<&str>, tail: Option<&str>) -> ComplianceFinalizeJob {
+        ComplianceFinalizeJob {
+            id: 1,
+            host_session_id: "host-worker".to_string(),
+            agent_id: "codex".to_string(),
+            transcript_path: path.map(str::to_string),
+            transcript_tail: tail.map(str::to_string),
+            status: memvault_core::compliance::FinalizeJobStatus::Queued,
+            attempts: 0,
+            available_at: String::new(),
+            last_error: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            lease_token: None,
+            batch_max_seq: 0,
+        }
+    }
+
+    #[test]
+    fn env_u64_ignores_missing_invalid_and_zero_values() {
+        let key = "MEMVAULT_TEST_COMPLIANCE_ENV_U64";
+        let _guard = EnvGuard::set(key, "0");
+        assert_eq!(
+            env_u64(key, 42),
+            42,
+            "zero must fall back instead of disabling a safety bound"
+        );
+        unsafe { std::env::set_var(key, "17") };
+        assert_eq!(env_u64(key, 42), 17);
+        unsafe { std::env::set_var(key, "not-a-number") };
+        assert_eq!(env_u64(key, 42), 42);
+        unsafe { std::env::remove_var(key) };
+        assert_eq!(env_u64(key, 42), 42);
+    }
+
+    #[test]
+    fn job_timeout_and_poll_interval_read_env_with_zero_fallback() {
+        let timeout_key = "MEMVAULT_COMPLIANCE_WORKER_TIMEOUT_SECS";
+        let poll_key = "MEMVAULT_COMPLIANCE_WORKER_POLL_MS";
+        let _timeout = EnvGuard::set(timeout_key, "7");
+        let _poll = EnvGuard::set(poll_key, "25");
+        assert_eq!(job_timeout_from_env(), Duration::from_secs(7));
+        assert_eq!(poll_interval_from_env(), Duration::from_millis(25));
+
+        unsafe {
+            std::env::set_var(timeout_key, "0");
+            std::env::set_var(poll_key, "0");
+        }
+        assert_eq!(
+            job_timeout_from_env(),
+            Duration::from_secs(DEFAULT_JOB_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            poll_interval_from_env(),
+            Duration::from_millis(DEFAULT_POLL_INTERVAL_MS)
+        );
+    }
+
+    /// A long rollout must not be read whole: the judge only needs the final
+    /// turns, and a multi-gigabyte transcript would otherwise be buffered
+    /// before the request is even built.
+    #[tokio::test]
+    async fn read_transcript_keeps_only_the_final_window() {
+        let path = std::env::temp_dir().join(format!(
+            "memvault-large-rollout-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let mut content = String::from("HEAD-MARKER\n");
+        content.push_str(&"x".repeat(MAX_TRANSCRIPT_TAIL_BYTES as usize + 4096));
+        content.push_str("\nTAIL-MARKER");
+        std::fs::write(&path, &content).unwrap();
+
+        let tail = read_transcript(path.to_str().unwrap())
+            .await
+            .expect("an oversized transcript still has a readable tail");
+        assert!(!tail.contains("HEAD-MARKER"), "the head must be skipped");
+        assert!(tail.contains("TAIL-MARKER"));
+        assert!(tail.len() as u64 <= MAX_TRANSCRIPT_TAIL_BYTES);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The enqueue hook snapshots the tail because Codex may move or delete
+    /// the rollout. The snapshot must win over a still-readable path so the
+    /// worker judges exactly the transcript the hook captured.
+    #[tokio::test]
+    async fn transcript_for_job_prefers_the_snapshot_over_the_live_file() {
+        let path = std::env::temp_dir().join(format!(
+            "memvault-snapshot-priority-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, "LIVE-FILE-TEXT").unwrap();
+        let job = finalize_job(path.to_str(), Some("SNAPSHOT-TEXT"));
+        let resolved = transcript_for_job(&job, &TranscriptRoots::default())
+            .await
+            .unwrap();
+        assert_eq!(resolved, "SNAPSHOT-TEXT");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Jobs enqueued without a snapshot fall back to host-specific discovery,
+    /// so a moved rollout is still found by session id.
+    #[tokio::test]
+    async fn transcript_for_job_discovers_a_moved_rollout_by_session_id() {
+        let codex_home =
+            std::env::temp_dir().join(format!("memvault-fallback-home-{}", uuid::Uuid::new_v4()));
+        let sessions = codex_home.join("sessions/2026/01/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let moved = sessions.join("rollout-2026-01-01-host-worker.jsonl");
+        std::fs::write(&moved, "DISCOVERED-TEXT").unwrap();
+
+        let job = finalize_job(Some("/nonexistent/old-location.jsonl"), None);
+        let roots = TranscriptRoots {
+            codex_home: Some(codex_home.clone()),
+            ..Default::default()
+        };
+        let resolved = transcript_for_job(&job, &roots).await.unwrap();
+        assert_eq!(resolved, "DISCOVERED-TEXT");
+        std::fs::remove_dir_all(codex_home).ok();
+    }
+
+    /// When the original path is still the thing discovery resolves to, but
+    /// reading it failed, the worker must stop rather than retry the same
+    /// unreadable file forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcript_for_job_returns_none_when_resolution_repeats_the_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "memvault-unreadable-rollout-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, "UNREADABLE-TEXT").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Running as root bypasses the mode bits, so the branch cannot be
+        // exercised; skip rather than assert a false positive.
+        if std::fs::File::open(&path).is_ok() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::remove_file(path).ok();
+            return;
+        }
+
+        let job = finalize_job(path.to_str(), None);
+        assert!(
+            transcript_for_job(&job, &TranscriptRoots::default())
+                .await
+                .is_none()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]

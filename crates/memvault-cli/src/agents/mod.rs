@@ -393,6 +393,44 @@ mod tests {
     }
 
     #[test]
+    fn every_adapter_dry_run_touches_neither_home_nor_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&cwd).expect("project");
+        let ctx = InstallContext {
+            home: home.clone(),
+            cwd: cwd.clone(),
+            force: false,
+        };
+
+        for adapter in registry::all() {
+            let plan = adapter.plan(&ctx).expect("plan");
+            let report = apply::apply_plan(&plan, true, false).expect("dry run");
+            assert!(
+                report.failed.is_empty(),
+                "dry-run through {} failed: {:?}",
+                adapter.id(),
+                report.failed
+            );
+            assert!(
+                std::fs::read_dir(&home)
+                    .expect("read home")
+                    .next()
+                    .is_none(),
+                "dry-run for {} wrote into the fake home",
+                adapter.id()
+            );
+            assert!(
+                std::fs::read_dir(&cwd).expect("read cwd").next().is_none(),
+                "dry-run for {} wrote into the fake project",
+                adapter.id()
+            );
+        }
+    }
+
+    #[test]
     fn print_reports_handles_every_outcome() {
         print_reports(
             &[InstallReport {

@@ -596,7 +596,7 @@ MemVault is in **beta**. The Rust core (storage / search / injection) is CI-gate
 ## Testing
 
 ```bash
-cargo test                      # ~1930 tests (full workspace)
+cargo test                      # ~2300 tests (full workspace)
 cargo clippy --all-targets      # zero warnings
 cargo fmt --all -- --check      # format check
 cargo llvm-cov --workspace --all-features   # CI gate: line ≥92% / region ≥90% / function ≥85%
@@ -612,6 +612,10 @@ injection channel that bypassed the review gate, a provenance field dropped by t
 reranker. All of them lived in the wiring *between* layers, where every layer's own
 tests passed. It needs no LLM key and no embedding provider, so it is safe to gate
 a release on, and CI runs it on every push.
+
+The Rust suite is not Linux-only: CI runs `memvault-core`, `memvault-cli`, and
+`memvault-mcp` tests on Windows for every pull request, and the nightly workflow
+repeats them on macOS and Windows.
 
 ---
 

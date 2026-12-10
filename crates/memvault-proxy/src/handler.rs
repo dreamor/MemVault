@@ -3112,6 +3112,59 @@ mod tests {
         let instructions = info.instructions.as_deref().unwrap_or("");
         assert!(instructions.contains("MemVault"));
     }
+
+    /// The proxy's local tool surface is what clients see before any upstream
+    /// tool is merged in. Keep the names stable and every schema a valid
+    /// object so `tools/list` cannot advertise an uncallable local tool.
+    #[test]
+    fn local_tools_expose_stable_names_and_object_schemas() {
+        let tools = ProxyHandler::tool_router().list_all();
+        let mut names = std::collections::BTreeSet::new();
+        for tool in &tools {
+            assert!(
+                names.insert(tool.name.to_string()),
+                "duplicate local tool {}",
+                tool.name
+            );
+            let schema = &tool.input_schema;
+            assert_eq!(
+                schema.get("type").and_then(|value| value.as_str()),
+                Some("object"),
+                "{} must advertise an object schema",
+                tool.name
+            );
+            let properties = schema
+                .get("properties")
+                .and_then(|value| value.as_object())
+                .unwrap_or_else(|| panic!("{} must advertise properties", tool.name));
+            if let Some(required) = schema.get("required").and_then(|value| value.as_array()) {
+                for field in required {
+                    let field = field
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{} has a non-string required entry", tool.name));
+                    assert!(
+                        properties.contains_key(field),
+                        "{} requires {field} but does not declare it in properties",
+                        tool.name
+                    );
+                }
+            }
+        }
+        for expected in [
+            "save_memory",
+            "search_memory",
+            "session_start",
+            "report_compliance",
+            "get_compliance_report",
+            "infer_outcome",
+            "notify_response",
+        ] {
+            assert!(
+                names.contains(expected),
+                "missing local proxy tool {expected}"
+            );
+        }
+    }
     // ---- HTTP round-trip: ServerHandler base surface + upstream forwarding ----
     //
     // `list_resources`/`read_resource`/`list_prompts`/`get_prompt` take a

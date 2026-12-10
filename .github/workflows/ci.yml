@@ -118,6 +118,20 @@ jobs:
         run: python3 scripts/check-release-versions.py
 
   # ------------------------------------------------------------------
+  # Cross-platform gate — the Rust core must not silently depend on Unix
+  # path/process semantics. Windows is a first-class target, so it runs on
+  # every PR; macOS runs in the nightly workflow to keep PR minutes bounded.
+  # ------------------------------------------------------------------
+  rust-windows:
+    name: Rust tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p memvault-core -p memvault-cli -p memvault-mcp --all-features
+
+  # ------------------------------------------------------------------
   # Full matrix — every job below runs on pull requests *and* on
   # pushes to master. The push trigger above already narrows *which*
   # pushes start a run (code/manifest paths only), so once a run exists
