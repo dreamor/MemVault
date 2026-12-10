@@ -239,13 +239,12 @@ mod tests {
     /// (which asserts the *absent* case) in a parallel test run.
     #[test]
     fn test_resolve_markdown_dir_expands_tilde_from_the_env_value() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        assert!(!home.is_empty(), "expansion is asserted against HOME");
+        let home = crate::env_file::user_home().expect("a native home directory");
 
         let got = resolve_markdown_dir(None, Some("~/vault/md".to_string())).unwrap();
         assert_eq!(
             got,
-            PathBuf::from(format!("{home}/vault/md")),
+            home.join("vault/md"),
             "the coding-agent profile writes a literal `~/.memvault/markdown`, \
              so this is the value that actually arrives in production"
         );
@@ -259,10 +258,9 @@ mod tests {
 
     #[test]
     fn test_resolve_markdown_dir_expands_tilde_from_the_explicit_flag() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        assert!(!home.is_empty(), "expansion is asserted against HOME");
+        let home = crate::env_file::user_home().expect("a native home directory");
         let got = resolve_markdown_dir(Some(Path::new("~/flag/md")), None).unwrap();
-        assert_eq!(got, PathBuf::from(format!("{home}/flag/md")));
+        assert_eq!(got, home.join("flag/md"));
     }
 
     #[test]

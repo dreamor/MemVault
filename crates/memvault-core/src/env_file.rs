@@ -189,12 +189,21 @@ fn strip_quotes(value: &str) -> String {
 /// Default env-file location: `$MEMVAULT_HOME/.env`, falling back to
 /// `~/.memvault/.env`. `MEMVAULT_HOME` is intentionally only read from the
 /// real environment here — the file cannot define the directory it lives in.
+/// Native account home. `HOME` wins when set (Unix and many CI shells);
+/// Windows falls back to `USERPROFILE`. Empty values are treated as unset.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+}
+
 pub fn default_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("MEMVAULT_HOME") {
         return Some(PathBuf::from(home).join(".env"));
     }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".memvault").join(".env"))
+    let home = user_home()?;
+    Some(home.join(".memvault").join(".env"))
 }
 
 /// Resolve the file to load: explicit path > `MEMVAULT_ENV_FILE` >
@@ -221,9 +230,9 @@ pub fn resolve_path(cli_path: Option<&str>) -> Option<PathBuf> {
 /// `MEMVAULT_ENV_FILE` and `MEMVAULT_MARKDOWN_DIR`, so all four must expand.
 pub(crate) fn shellexpand_home(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = user_home()
     {
-        return format!("{}/{}", home.to_string_lossy(), rest);
+        return home.join(rest).to_string_lossy().into_owned();
     }
     path.to_string()
 }
@@ -550,12 +559,11 @@ mod tests {
             std::env::set_var("MEMVAULT_ENV_FILE", "~/from-env-var.env");
         }
         let expanded = resolve_path(None).unwrap();
-        assert!(
-            expanded
-                .display()
-                .to_string()
-                .ends_with("/from-env-var.env")
+        assert_eq!(
+            expanded.file_name().and_then(|name| name.to_str()),
+            Some("from-env-var.env")
         );
+        assert!(expanded.is_absolute(), "~ must expand to an absolute home");
         unsafe {
             std::env::set_var("MEMVAULT_ENV_FILE", "/abs/from-env-var.env");
         }
