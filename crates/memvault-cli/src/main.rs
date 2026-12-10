@@ -5,8 +5,45 @@ use tracing_subscriber::EnvFilter;
 
 use memvault_cli::{Cli, run};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Windows debug builds give the main thread a 1 MiB stack, which is not
+/// enough for the combined command future (the CLI's smoke tests crash before
+/// argument dispatch). Run on a fixed-size worker stack on every platform so
+/// behaviour does not depend on the host's default stack size.
+const MAIN_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let handle = match std::thread::Builder::new()
+        .name("memvault-cli".to_string())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(|| {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("Error: failed to build the async runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            runtime.block_on(async_main())
+        }) {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("Error: failed to start the memvault-cli worker thread: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match handle.join() {
+        Ok(code) => code,
+        Err(_) => {
+            eprintln!("Error: memvault-cli worker thread panicked");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn async_main() -> ExitCode {
     let cli = Cli::parse();
 
     // The env file must land before tracing init — RUST_LOG itself may come
