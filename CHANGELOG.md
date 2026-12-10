@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Dashboard agent import lets you select individual candidates and hides
   memories already imported into the destination namespace.
 
+### Documentation
+
+- `integrations/qwenwork/README.md` now documents that the live plugin root is
+  the identity-scoped `~/.qwenworkcn/v2/1/identities/<id>/plugins-custom/memvault`
+  (the legacy `~/.qwenworkcn/plugins-custom/memvault` alone does not move the
+  host's reported version), and what to paste when the connector page asks for
+  an explicit MCP configuration because the host lost the `.mcp.json`
+  definition.
+
 ### Fixed
 
 - Narrow dashboard layouts keep wide tables scrollable within their sections,
