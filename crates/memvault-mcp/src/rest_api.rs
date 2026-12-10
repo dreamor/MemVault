@@ -2582,9 +2582,7 @@ fn detect_for_agent(
         .find(|a| a.agent_key().eq_ignore_ascii_case(&req.agent))
         .ok_or_else(|| bad_request(format!("unknown agent: {}", req.agent)))?;
 
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = memvault_core::env_file::user_home().unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     // A caller-supplied `path` bypasses the adapter's default (home-relative)
@@ -2654,9 +2652,7 @@ async fn agent_import_scan(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiResponse<()>>)> {
     authenticate_admin(&state, &headers)?;
 
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = memvault_core::env_file::user_home().unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     let results: Vec<serde_json::Value> = memvault_core::agent_import::all_adapters()

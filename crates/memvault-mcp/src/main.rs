@@ -56,7 +56,7 @@ struct Args {
 
 fn resolve_path(raw: &str) -> PathBuf {
     if raw.starts_with("~/")
-        && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && let Some(home) = memvault_core::env_file::user_home()
     {
         return home.join(&raw[2..]);
     }
@@ -198,9 +198,7 @@ mod tests {
 
     #[test]
     fn resolve_path_expands_tilde_with_home() {
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .expect("HOME set");
+        let home = memvault_core::env_file::user_home().expect("a native home directory");
         let expanded = resolve_path("~/.memvault/data.db");
         let expected = home.join(".memvault/data.db");
         assert_eq!(expanded, expected);
