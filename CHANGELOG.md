@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 
+- `CONTRIBUTING.md` and `docs/RUNBOOK.md` regenerated against the current
+  sources: 44 CLI subcommands, embedded-dashboard REST startup (plus
+  `--auto-port` and runtime files), `/api/health` readiness fields, corrected
+  Docker invocation, local CI-gate commands, and the remaining host-only
+  environment switches.
+
 - `integrations/qwenwork/README.md` now documents that the live plugin root is
   the identity-scoped `~/.qwenworkcn/v2/1/identities/<id>/plugins-custom/memvault`
   (the legacy `~/.qwenworkcn/plugins-custom/memvault` alone does not move the
