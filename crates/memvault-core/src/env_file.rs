@@ -632,7 +632,17 @@ mod tests {
         // 4. Default: ~/.memvault/data.db, expanded via HOME.
         let fallback = resolve_db(None);
         assert!(fallback.is_absolute());
-        assert!(fallback.to_string_lossy().ends_with("/.memvault/data.db"));
+        assert_eq!(
+            fallback.file_name().and_then(|name| name.to_str()),
+            Some("data.db")
+        );
+        assert_eq!(
+            fallback
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str()),
+            Some(".memvault")
+        );
     }
 
     #[test]
