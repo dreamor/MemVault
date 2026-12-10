@@ -191,7 +191,7 @@ fn strip_quotes(value: &str) -> String {
 /// real environment here — the file cannot define the directory it lives in.
 /// Native account home. `HOME` wins when set (Unix and many CI shells);
 /// Windows falls back to `USERPROFILE`. Empty values are treated as unset.
-pub(crate) fn user_home() -> Option<PathBuf> {
+pub fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
