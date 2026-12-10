@@ -3495,7 +3495,13 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     // `--output` may name a directory (matching markdown export) —
                     // existing directory, or a not-yet-existing path that clearly
                     // ends in a separator. In both cases write export.json inside.
-                    let wants_dir = path.is_dir() || output.ends_with(std::path::MAIN_SEPARATOR);
+                    // Accept both separator styles on Windows: users and
+                    // scripts frequently pass `dir/`, while `--output dir\`
+                    // is equally valid. On Unix a trailing backslash is a
+                    // legal filename character, so only `/` counts there.
+                    let wants_dir = path.is_dir()
+                        || output.ends_with('/')
+                        || (cfg!(windows) && output.ends_with('\\'));
                     if wants_dir {
                         std::fs::create_dir_all(&path).map_err(|e| {
                             anyhow::anyhow!("Failed to create export dir {}: {}", path.display(), e)
@@ -6370,10 +6376,11 @@ mod tests {
         let payload = std::path::Path::new(&db).with_file_name("session-end-tail.json");
         std::fs::write(
             &payload,
-            format!(
-                r#"{{"session_id":"host-tail","transcript_path":"{}"}}"#,
-                transcript.display()
-            ),
+            serde_json::json!({
+                "session_id": "host-tail",
+                "transcript_path": transcript.to_string_lossy(),
+            })
+            .to_string(),
         )
         .unwrap();
 
