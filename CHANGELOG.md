@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-11
+
 ### Added
 
 - Dashboard agent import lets you select individual candidates and hides
@@ -4401,7 +4403,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `memvault-mcp` MCP server (stdio, 8 tools + 2 resources), `memvault-cli` (11 subcommands), web dashboard, VS Code extension and Obsidian plugin.
   - Hybrid retrieval (keyword + vector via RRF), per-agent registry with namespace/tag filtering, MUST/REF injection formats, dedup/decay/archive pipeline, and multi-agent shared storage (SQLite + LanceDB).
 
-[Unreleased]: https://github.com/dreamor/memvault/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/dreamor/memvault/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/dreamor/memvault/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/dreamor/memvault/compare/v0.7.22...v0.8.0
 [0.7.20]: https://github.com/dreamor/memvault/compare/v0.7.19...v0.7.20
 [0.7.19]: https://github.com/dreamor/memvault/compare/v0.7.18...v0.7.19

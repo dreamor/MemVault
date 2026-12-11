@@ -1,6 +1,6 @@
 name: memvault
 manifest_version: 1
-version: 0.8.0
+version: 0.8.1
 description: Shared memory for AI agents — pre-LLM-call recall injection and
   end-of-session extraction into the review inbox, via the local MemVault
   HTTP backend.
