@@ -60,6 +60,9 @@ pub const DEFAULT_MIN_TOOL_CALLS: u32 = 1;
 pub const DEFAULT_MIN_WORK_EVENTS: u32 = 2;
 pub const DEFAULT_MIN_TASK_CHARS: usize = 40;
 const DEFAULT_SHORT_TASK_CHARS: u32 = 16;
+/// Minimum non-whitespace task summary for an explicit (provenance-less)
+/// success. Shorter strings are acknowledgments or labels, not outcomes.
+const EXPLICIT_SUCCESS_MIN_TASK_CHARS: usize = 12;
 
 fn env_threshold(name: &str, default: u32) -> u32 {
     std::env::var(name)
@@ -84,7 +87,30 @@ fn is_low_value_transcript_task(task: &str) -> bool {
     if compact_chars < 4 && !actionable {
         return true;
     }
-    looks_like_question(trimmed) && !actionable
+    // Question intent wins over analysis verbs. "看看测试用例是否还需要补充?"
+    // contains the action verb 测试, but it is still a question turn rather
+    // than a concrete execution request. A mutating/directive verb such as
+    // 修复 or 实现 keeps it actionable ("检查并修复…").
+    looks_like_question(trimmed) && !has_directive_action(trimmed)
+}
+
+/// A success written through an explicit host/API call still needs a concrete
+/// task summary. This is deliberately stricter than the transcript floor but
+/// narrower than `has_substance`: explicit callers have no transcript-derived
+/// tool/work counters, so the only signal available is the text they supplied.
+pub fn is_low_value_explicit_success(task: &str) -> bool {
+    let trimmed = task.trim();
+    if trimmed.is_empty()
+        || transcript::is_annotation_feedback(trimmed)
+        || transcript::is_acknowledgment(trimmed)
+    {
+        return true;
+    }
+    let compact_chars = trimmed.chars().filter(|c| !c.is_whitespace()).count();
+    if compact_chars < EXPLICIT_SUCCESS_MIN_TASK_CHARS {
+        return true;
+    }
+    looks_like_question(trimmed) && !has_directive_action(trimmed)
 }
 
 fn looks_like_question(text: &str) -> bool {
@@ -111,6 +137,75 @@ fn looks_like_question(text: &str) -> bool {
         "有没有",
     ];
     QUESTION_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+/// Verbs that describe changing or executing something. Verification verbs
+/// such as 检查/测试/分析 are intentionally absent: on their own they often
+/// introduce a question ("检查一下是否正常"), which is not a durable episode.
+fn has_directive_action(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const DIRECTIVE_ACTION_VERBS: &[&str] = &[
+        "修复",
+        "修改",
+        "实现",
+        "添加",
+        "新增",
+        "删除",
+        "移除",
+        "更新",
+        "重构",
+        "优化",
+        "部署",
+        "合并",
+        "提交",
+        "推送",
+        "运行",
+        "执行",
+        "清理",
+        "配置",
+        "安装",
+        "升级",
+        "迁移",
+        "回滚",
+        "生成",
+        "发布",
+        "编写",
+        "重建",
+        "解决",
+        "fix",
+        "implement",
+        "add",
+        "remove",
+        "update",
+        "refactor",
+        "deploy",
+        "merge",
+        "commit",
+        "push",
+        "run",
+        "execute",
+        "clean",
+        "configure",
+        "install",
+        "upgrade",
+        "migrate",
+        "rollback",
+        "generate",
+        "publish",
+        "build",
+        "create",
+        "write",
+        "edit",
+    ];
+    DIRECTIVE_ACTION_VERBS.iter().any(|verb| {
+        if verb.is_ascii() {
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == *verb)
+        } else {
+            lower.contains(verb)
+        }
+    })
 }
 
 fn has_action_verb(text: &str) -> bool {
@@ -232,6 +327,26 @@ fn has_substance(evidence: &OutcomeEvidence, task: &str) -> bool {
         || signals
             .iter()
             .any(|&(actual, minimum)| minimum > 0 && actual >= minimum)
+}
+
+/// A success episode must show that work actually happened. Task length alone
+/// is not enough: a long question can be answered in one turn. Tool calls and
+/// assistant work rows are the only execution signals available to the
+/// transcript path.
+fn has_execution_signal(evidence: &OutcomeEvidence) -> bool {
+    let min_tool_calls = env_threshold(
+        "MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS",
+        DEFAULT_MIN_TOOL_CALLS,
+    );
+    let min_work_events = env_threshold(
+        "MEMVAULT_HOOK_OUTCOME_MIN_WORK_EVENTS",
+        DEFAULT_MIN_WORK_EVENTS,
+    );
+    if min_tool_calls == 0 && min_work_events == 0 {
+        return true;
+    }
+    (min_tool_calls > 0 && evidence.tool_calls >= min_tool_calls)
+        || (min_work_events > 0 && evidence.assistant_work_events >= min_work_events)
 }
 
 /// Longest task text kept from a transcript's opening turn — the rest is one
@@ -398,7 +513,7 @@ pub async fn infer_outcome(
                 // API call (`outcome_provenance: None`) already chose to record.
                 if judged.status == OutcomeStatus::Success
                     && evidence.outcome_provenance.is_some()
-                    && !has_substance(evidence, &task)
+                    && (!has_substance(evidence, &task) || !has_execution_signal(evidence))
                 {
                     return rule_infer_from_evidence(evidence);
                 }
@@ -1106,6 +1221,30 @@ mod tests {
             "修复登录页提交后报 500 的问题"
         ));
         assert!(!is_low_value_transcript_task("deploy the checkout service"));
+    }
+
+    #[test]
+    fn question_intent_wins_over_analysis_verbs() {
+        assert!(is_low_value_transcript_task(
+            "看看整体测试用例是否还需要补充的?"
+        ));
+        assert!(is_low_value_transcript_task("检查一下登录页是否正常"));
+        assert!(!is_low_value_transcript_task(
+            "检查并修复登录页提交后报 500 的问题"
+        ));
+    }
+
+    #[test]
+    fn explicit_success_requires_a_concrete_task_summary() {
+        assert!(is_low_value_explicit_success("改标注"));
+        assert!(is_low_value_explicit_success("提交 github"));
+        assert!(is_low_value_explicit_success(
+            "看看整体测试用例是否还需要补充的?"
+        ));
+        assert!(!is_low_value_explicit_success(
+            "补强 MemVault 跨平台测试覆盖，修复 Windows CI 兼容问题"
+        ));
+        assert!(!is_low_value_explicit_success("deploy the web"));
     }
 
     #[test]
@@ -1930,6 +2069,44 @@ mod tests {
             infer_outcome(&corrected, "ctx", Some(&stub))
                 .await
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn llm_success_requires_an_execution_signal_not_just_a_long_task() {
+        let ev = OutcomeEvidence {
+            task: Some("分析整个仓库的测试覆盖并整理一份很长的报告".to_string()),
+            terminal: TerminalState::Resolved,
+            tool_calls: 0,
+            assistant_work_events: 0,
+            outcome_provenance: Some(OutcomeProvenance {
+                task_seq_group: vec![0],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let stub = StubLlm {
+            verdict: Ok(Some(JudgedOutcome {
+                status: OutcomeStatus::Success,
+                cause: None,
+                task_type: None,
+                confidence: 0.95,
+            })),
+        };
+        assert!(
+            infer_outcome(&ev, "ctx", Some(&stub)).await.is_none(),
+            "task length alone must not turn a no-work turn into a success episode"
+        );
+
+        let with_tool = OutcomeEvidence {
+            tool_calls: 1,
+            ..ev
+        };
+        assert!(
+            infer_outcome(&with_tool, "ctx", Some(&stub))
+                .await
+                .is_some(),
+            "a successful tool call is an execution signal"
         );
     }
 
