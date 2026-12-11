@@ -87,7 +87,7 @@ curl -s http://127.0.0.1:3777/health
 
 # Readiness + identity: distinguishes a bound port from a ready embedder
 curl -s http://127.0.0.1:3777/api/health
-# {"status":"ok","service":"memvault-mcp","version":"0.8.0","embedding_ready":true,"embedding_expected":true}
+# {"status":"ok","service":"memvault-mcp","version":"0.8.1","embedding_ready":true,"embedding_expected":true}
 
 # memvault-proxy (SSE, port 3778) — JSON liveness probe; touches neither the DB nor MCP sessions
 curl -s http://127.0.0.1:3778/health
