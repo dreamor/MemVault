@@ -1,7 +1,8 @@
 # Memory Review Increment Experiment
 
-Status: **harness and synthetic fixture only — no model run, no result yet.**
-This is an offline experiment, not a production extraction path.
+Status: **offline harness plus a completed 30-session engineering pilot; no
+human-scored result yet.** This is an offline experiment, not a production
+extraction path.
 
 ## Question
 
@@ -156,34 +157,141 @@ Interpretation:
 
 ## Pilot status (2026-12-11, exploratory)
 
-This is an engineering pilot, not a scored result. No human labels have been
-collected, so precision, incremental value and review burden remain unknown.
+This is an engineering pilot, not a scored result. The numbers below are
+**assistant pre-annotations**, not human labels; they exist only to expose
+obvious noise and calibrate the annotation rubric. Precision, incremental value
+and review burden remain undecided until a human labels the blind template.
+
+### Sample and run
 
 * A private 30-session sample was prepared from local Codex and Claude Code
   rollouts: 9 `correction`, 16 `failure_fix_verify`, 3 `multi_scope`,
   1 `decision_no_error`, 1 `negative`. The manifest passed all required strata,
   deleted no sessions, and found no residual secret patterns after redaction.
 * A hosted OpenAI-compatible model (`bailian/deepseek-v4.1-flash`, the configured
-  extraction model) produced 74 candidates with one retry per failed response:
-  65/74 grounded, 35 `preference`, 25 `fact`, 13 `procedure`, 1 `entity`.
-  Arm counts were `a1=18`, `b=17`, `c1=15`, `c2=24`; 21/120 model calls still
-  errored, mostly invalid JSON or empty content.
-* C2 is **not yet a valid existing-memory test** for the private sample: 29/30
-  sessions carried no `existing_memories`, so C2 mostly re-ran C1 with different
-  sampling. The synthetic fixture did carry existing memories, but it is too
-  small to generalize.
-* A local `qwen2.5:3b-instruct` pilot was run on 10 sessions. It produced mostly
-  ungrounded episode summaries and frequently omitted evidence; a compact prompt
-  and a type-policy prompt reduced output but did not make the 3B model suitable
-  for scoring. Local 3B is not a valid substitute for the final model.
-* Many emitted `procedure` memories restate workflows already described by the
-  user or the assistant. A procedure count is therefore not incremental value;
-  human annotation must ask whether the memory is new, reusable and worth the
-  review cost.
+  extraction model) produced the A1/B/C1/C2 candidates. A1/B/C1 come from the
+  same run; C2 was regenerated after existing-memory enrichment. One retry was
+  allowed per failed response.
 
-Before interpreting the pilot, populate C2 with lexically or semantically
-retrieved existing memories, reduce the model error rate below the agreed gate,
-and annotate the candidates blind to arm where possible.
+### C2 is now a valid existing-memory arm
+
+The previous pilot left 29/30 sessions with an empty `existing_memories` list,
+so C2 was mostly a repeat of C1. The second pass exported the store read-only,
+ranked memories with offline TF-IDF lexical retrieval, and excluded memories
+created on or after the session's own date to avoid injecting that session's
+own outcome back into the context.
+
+* 27/30 sessions received related memories (110 associations total; median 4,
+  maximum 8).
+* The three empty sessions are two October sessions that predate every stored
+  memory and the one-sentence negative control.
+* Existing memories remain context only. They are never counted as independent
+  evidence for a candidate.
+
+### A0 now has a production baseline
+
+A0 was collected by running the production `memvault-cli extract` hook path
+against a reconstructed prose transcript, with a scratch database so the real
+store was never written. The friction gate was disabled only for baseline
+collection (`MEMVAULT_HOOK_EXTRACT_MIN_FRICTION=0`); the transcript was bounded
+to the same tail budget the hook uses.
+
+* 30/30 runs succeeded, producing 74 baseline candidates.
+* Production output does not carry evidence quotes. A0 candidates therefore
+  cannot pass the Inbox grounding gate without a separate attribution step, and
+  `grounded`/`supported` are recorded as not evaluable for A0.
+
+### Assistant pre-annotation (not human labels)
+
+| Arm | Runs | Error runs | Candidates | Pre-annotated valuable | Precision | Candidates per valuable |
+|-----|------|-----------|------------|------------------------|-----------|--------------------------|
+| `a0` production | 30 | 0 | 74 | 45 | 0.61 | 1.64 |
+| `a1` user prose | 30 | 2 | 18 | 10 | 0.56 | 1.80 |
+| `b` + corrections | 30 | 7 | 17 | 9 | 0.53 | 1.89 |
+| `c1` + tool evidence | 30 | 8 | 15 | 2 | 0.13 | 7.50 |
+| `c2` + existing memories | 30 | 6 | 19 | 14 | 0.74 | 1.36 |
+
+The directional signals are:
+
+* **A0 found far more candidate value than any experiment arm.** It also has
+  the advantage of a different, recall-oriented production prompt and no
+  evidence schema, so this is not a controlled prompt comparison. It does show
+  that the existing extractor is not obviously short of material.
+* **B adds a small amount over A1.** Estimated 4 B claims are not present in A1;
+  the rest overlap. This is the cheapest place to improve the current extractor.
+* **C1 is the weakest arm.** Tool/failure context mostly produced repo facts,
+  code structure and workflow restatements. Only 2/15 were pre-annotated as
+  valuable, and both also appear in another arm.
+* **C2 improves precision but not much unique recall.** 14/19 were pre-annotated
+  as valuable, but most overlap A1 or A0. Estimated 3 C2 claims are absent from
+  A0 (Finance/MemVault task separation, the git orphan-branch lesson, and the
+  release version guard), and the first two are the clearest genuinely new
+  memories.
+
+### Interpretation
+
+The evidence does **not** yet justify a second review pipeline. The current
+bottleneck is not "the extractor sees too little context"; it is evidence
+attribution and precision. The next iteration should:
+
+1. Attach locatable evidence to the production extractor's output.
+2. Add correction-adjacent context to the existing extract path (the B signal).
+3. Keep C2-style existing-memory retrieval for relation judgement, but do not
+   treat it as a recall source or as independent evidence.
+4. Complete blind human annotation before freezing thresholds.
+
+The private assistant-preannotation file is explicitly marked
+`human_confirmed: false`. It must not be scored as human data.
+
+## Filling the A0 and C2 sources
+
+The generator never invents production-extractor output or existing memories.
+Use `memory_review_sources.py` to collect both, keeping every private artifact
+outside the repository.
+
+Export the real store read-only. This file is sensitive even after redaction;
+do not place it in the checkout.
+
+```bash
+mkdir -p ~/.memvault/experiments/memory-review
+
+target/debug/memvault-cli export --format json \
+  --output ~/.memvault/experiments/memory-review/memories.json
+```
+
+Attach date-bounded lexical retrievals for C2. `--candidates` is optional; it
+accepts either the generator's report JSON or a JSONL file and only broadens
+the retrieval query. Memories created on or after a session's own date are
+excluded so the session's extraction outcome cannot become its own context.
+
+```bash
+python3 docs/experiments/memory_review_sources.py enrich-existing \
+  --sessions ~/.memvault/experiments/memory-review/curated-sessions.jsonl \
+  --memories ~/.memvault/experiments/memory-review/memories.json \
+  --candidates ~/.memvault/experiments/memory-review/candidates.json \
+  --out ~/.memvault/experiments/memory-review/curated-sessions-c2.jsonl
+```
+
+Collect A0 from the production `extract` hook path. The command always writes
+to the supplied scratch database, under the private work directory by default;
+never point `--scratch-db` at the real store. Build the binary first
+(`cargo build --bin memvault-cli`). `--min-friction 0` exists only for baseline
+collection.
+
+```bash
+python3 docs/experiments/memory_review_sources.py baseline \
+  --sessions ~/.memvault/experiments/memory-review/curated-sessions-c2.jsonl \
+  --out ~/.memvault/experiments/memory-review/curated-sessions-c2-a0.jsonl \
+  --memvault-bin target/debug/memvault-cli \
+  --work-dir ~/.memvault/experiments/memory-review/a0-work \
+  --scratch-db ~/.memvault/experiments/memory-review/a0-scratch.db
+```
+
+A0 candidates come from the production human-readable extractor output and do
+not contain evidence quotes. They are useful as a recall baseline, but cannot
+enter an Inbox until a separate attribution step locates supporting evidence.
+Existing memories attached for C2 are context only and are never independent
+evidence.
 
 ## Preparing a private sample
 
