@@ -96,6 +96,24 @@ impl Deduplicator {
         content: &str,
         namespace: Option<&str>,
     ) -> Result<Option<DuplicatePair>> {
+        self.check_duplicate_in_domain(content, namespace, None)
+            .await
+    }
+
+    pub async fn check_duplicate_for_memory(
+        &self,
+        memory: &Memory,
+    ) -> Result<Option<DuplicatePair>> {
+        self.check_duplicate_in_domain(&memory.content, Some(&memory.namespace), Some(memory))
+            .await
+    }
+
+    async fn check_duplicate_in_domain(
+        &self,
+        content: &str,
+        namespace: Option<&str>,
+        incoming: Option<&Memory>,
+    ) -> Result<Option<DuplicatePair>> {
         // `list()` (unlike `search()`) applies no currency filters of its
         // own — superseded, pending-proposal and expired rows must not silently
         // absorb new content. The eligibility rule is shared with `scan()` and
@@ -105,7 +123,7 @@ impl Deduplicator {
             .list(namespace, 500, 0)
             .await?
             .into_iter()
-            .filter(is_dedup_candidate)
+            .filter(|m| is_dedup_candidate(m) && crate::environment::same_dedup_domain(m, incoming))
             .collect();
 
         if existing.is_empty() {
@@ -137,7 +155,9 @@ impl Deduplicator {
         {
             let vec_results = self.store.vector_search(q_emb, 5, namespace).await?;
             for r in vec_results {
-                if !is_dedup_candidate(&r.memory) {
+                if !is_dedup_candidate(&r.memory)
+                    || !crate::environment::same_dedup_domain(&r.memory, incoming)
+                {
                     continue;
                 }
                 if r.score as f32 > self.vector_similarity_threshold {
@@ -211,7 +231,7 @@ impl Deduplicator {
             // Same eligibility rule as check_duplicate: superseded,
             // pending-proposal and expired rows are not current truth and
             // must not absorb or be reported as duplicates of live content.
-            .filter(is_dedup_candidate)
+            .filter(|m| is_dedup_candidate(m) && !crate::environment::is_environment_fact(m))
             .collect();
         let mut duplicates = Vec::new();
         struct Seen<'a> {

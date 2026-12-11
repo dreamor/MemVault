@@ -435,7 +435,8 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_ENV_FILE` | env 文件路径(也支持 `--env-file <路径>`);仅来自进程环境——文件无法定义自己所在的路径 | `$MEMVAULT_HOME/.env` / `~/.memvault/.env` |
 | `HF_ENDPOINT` | native 模型下载的 HuggingFace 端点覆写(国内网络可设 `https://hf-mirror.com`) | (HuggingFace 默认) |
 | `MEMVAULT_EXTRACT_ASSISTANT` | proxy 路径对 agent 产出的文本做上下文抽取:默认开启但降级保存(`review:required`、降低置信度——人工审核前不信任任何 agent 产出);`off`/`disabled`/`false`/`0` 完全关闭对 agent 响应的抽取 | (开启——降级保存) |
-| `MEMVAULT_STATE_FACT_TTL_DAYS` | 抽取出的**当前状态类**事实(如“当前有…待修”“still needs…”)的有效期天数,让临时工作状态到期退出检索与注入,而不是永久可注入。仅对命中状态词表、且未显式设置 `expires_at` 的 `Fact` 生效,并打上 `state:transient` 标签。非正数/非法值回退默认 | `14` |
+| `MEMVAULT_STATE_FACT_TTL_DAYS` | 抽取出的**当前状态类**事实(如“当前有…待修”“still needs…”)的有效期天数,让临时工作状态到期退出检索与注入,而不是永久可注入。仅对未显式设置 `expires_at` 的状态型或环境型 `Fact` 生效,并打上 `state:transient` 标签。非正数/非法值回退默认 | `14` |
+| `MEMVAULT_ENVIRONMENT_ID`、`MEMVAULT_ENVIRONMENT_MODE`、`MEMVAULT_ENVIRONMENT_REVISION` | 仅在进程专用于单一执行环境时配置这三项；工具链或相关配置变化时更新 revision。不匹配的环境观察仍保留，但不会自动注入 | (未设置) |
 | `MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR` | **自动推断** episode 的每会话小时配额(Stop hook 的 `outcome --infer` / MCP `infer_outcome`)。达到配额后,同一会话本小时内的后续自动推断结果不再写入;显式 `record_outcome` 永不被限流。`0` 表示关闭限流 | `5` |
 
 ---
