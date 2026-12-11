@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Offline memory-review increment harness (`docs/experiments/memory_review_increment.py`)
+  with A0/A1/B/C1/C2 arms, synthetic session fixtures and unit tests. It measures
+  whether user corrections, failure/fix/verification evidence and existing-memory
+  context add valuable memories over current extraction, without writing to the
+  database or claiming a result before the offline sample is scored.
+
 ## [0.8.1] - 2026-12-11
 
 ### Added
