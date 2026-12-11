@@ -1226,6 +1226,21 @@ impl MemoryRouter {
         results.retain(|r| !is_archived(&r.memory));
         trace_selection(&mut trace, "after_archive_gate", &results);
 
+        let scope = crate::environment::current_scope();
+        let now = Utc::now();
+        results.retain(|r| {
+            if crate::environment::admits_injection(&r.memory, scope.as_deref(), now) {
+                return true;
+            }
+            if !skipped.iter().any(|s| s.id == r.memory.id) {
+                skipped.push(SkippedMemory {
+                    id: r.memory.id.clone(),
+                    reason: InjectSkipReason::EnvironmentNotApplicable,
+                });
+            }
+            false
+        });
+
         // Review gate (`MEMVAULT_INJECT_REQUIRE_REVIEW`, default on):
         // unreviewed AI-extracted memories are not injected at all. Applied
         // after every MERGE (search/hybrid, lessons/skills, shared pool,
@@ -1463,7 +1478,12 @@ impl MemoryRouter {
         // Archive-layer exclusion (issue #2), same rule as the full
         // session_start body: a MUST row demoted to L0 is archived material
         // — MUST priority alone must not resurface it on the fast path.
-        out.retain(|r| !is_archived(&r.memory));
+        let scope = crate::environment::current_scope();
+        let now = Utc::now();
+        out.retain(|r| {
+            !is_archived(&r.memory)
+                && crate::environment::admits_injection(&r.memory, scope.as_deref(), now)
+        });
         // Both review gates apply to the fast path as well. The proxy
         // records `injected_memory_ids` from this set for compliance — a
         // gated candidate left in here would be hidden from the body while
@@ -1773,6 +1793,8 @@ impl MemoryRouter {
         // either, but every dropped candidate must carry a reason — record
         // them as BelowScoreFloor instead of silently vanishing here.
         let mut overflow: Vec<&SearchResult> = Vec::new();
+        let scope = crate::environment::current_scope();
+        let now = Utc::now();
         for r in &extended {
             if injected_ids.contains(r.memory.id.as_str()) {
                 continue;
@@ -1789,6 +1811,15 @@ impl MemoryRouter {
                     skipped.push(SkippedMemory {
                         id: r.memory.id.clone(),
                         reason: InjectSkipReason::ArchivedLayer,
+                    });
+                }
+                continue;
+            }
+            if !crate::environment::admits_injection(&r.memory, scope.as_deref(), now) {
+                if skipped_ids.insert(r.memory.id.clone()) {
+                    skipped.push(SkippedMemory {
+                        id: r.memory.id.clone(),
+                        reason: InjectSkipReason::EnvironmentNotApplicable,
                     });
                 }
                 continue;
@@ -2015,6 +2046,8 @@ impl MemoryRouter {
 
     pub async fn get_mcp_resource_content(&self, uri: &str) -> Result<String> {
         debug!(uri, "reading MCP resource");
+        let scope = crate::environment::current_scope();
+        let now = Utc::now();
         match uri {
             "memory://user-profile" => {
                 let query = SearchQuery {
@@ -2026,7 +2059,10 @@ impl MemoryRouter {
                 let mut results = self.store.search(query).await?.results;
                 // Archive-layer exclusion (issue #2): reviewed L0 MUST rows
                 // must not resurface through the resource either.
-                results.retain(|r| !is_archived(&r.memory));
+                results.retain(|r| {
+                    !is_archived(&r.memory)
+                        && crate::environment::admits_injection(&r.memory, scope.as_deref(), now)
+                });
                 Self::apply_review_gate(uri, &mut results);
                 // Gated before trimming, not after: the token budget has to be
                 // spent on memories that will actually be served, or a resource
@@ -2044,7 +2080,10 @@ impl MemoryRouter {
                 };
                 let mut results = self.store.search(query).await?.results;
                 // Archive-layer exclusion (issue #2), same rule as above.
-                results.retain(|r| !is_archived(&r.memory));
+                results.retain(|r| {
+                    !is_archived(&r.memory)
+                        && crate::environment::admits_injection(&r.memory, scope.as_deref(), now)
+                });
                 // Deliberately NOT review-gated — see `apply_review_gate`.
                 Self::trim_to_budget(&mut results, 700);
                 Ok(self.format_as_instructions(&results))
@@ -3557,6 +3596,65 @@ agents:
             ),
             "a weak keyword candidate must carry the reason that actually dropped it"
         );
+    }
+
+    #[tokio::test]
+    async fn test_reviewed_unscoped_environment_fact_stays_out_of_injection() {
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        let mut environment = Memory::new(
+            MemoryType::Fact,
+            "Local CLI is installed".into(),
+            Priority::Must,
+            SourceAgent {
+                id: "test".into(),
+                agent_type: "test".into(),
+                session_id: None,
+            },
+        );
+        environment
+            .tags
+            .push(crate::extractor::ENVIRONMENT_FACT_TAG.into());
+        environment.human_reviewed = true;
+        let id = store.save(environment).await.unwrap().id;
+        let mut ordinary = Memory::new(
+            MemoryType::Fact,
+            "Ordinary project fact".into(),
+            Priority::Must,
+            SourceAgent {
+                id: "test".into(),
+                agent_type: "test".into(),
+                session_id: None,
+            },
+        );
+        ordinary.human_reviewed = true;
+        let ordinary_id = store.save(ordinary).await.unwrap().id;
+        let router = MemoryRouter::new(store.clone());
+        let result = router
+            .session_start_layered("test-agent", Some("Local CLI is installed"), None)
+            .await
+            .unwrap();
+        assert!(result.injected.iter().any(|r| r.memory.id == ordinary_id));
+        assert!(!result.injected.iter().any(|r| r.memory.id == id));
+        assert!(result.overflow_summaries.is_empty());
+        assert!(
+            result
+                .skipped
+                .iter()
+                .any(|r| r.id == id && r.reason == InjectSkipReason::EnvironmentNotApplicable)
+        );
+        let fast = router
+            .deterministic_injection("test-agent", None)
+            .await
+            .unwrap();
+        assert!(!fast.iter().any(|r| r.memory.id == id));
+        assert!(
+            !router
+                .get_mcp_resource_content("memory://user-profile")
+                .await
+                .unwrap()
+                .contains("Local CLI")
+        );
+        assert!(store.get(&id).await.is_ok());
     }
 
     /// The 0.6.8 L0 exclusion is correct but must not be invisible: a

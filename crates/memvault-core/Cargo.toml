@@ -12,6 +12,7 @@ categories.workspace = true
 readme = "../../README.md"
 
 [dependencies]
+metrics = "0.25"
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

@@ -176,11 +176,7 @@ impl MemoryWriter {
                 .map(WriteOutcome::Inserted);
         }
 
-        match self
-            .dedup
-            .check_duplicate(&memory.content, Some(&memory.namespace))
-            .await?
-        {
+        match self.dedup.check_duplicate_for_memory(&memory).await? {
             Some(pair) if pair.action == DedupAction::Skip => {
                 let existing = self.store.get(&pair.existing_id).await?;
 

@@ -207,6 +207,8 @@ pub struct InferOutcomeParams {
     pub agent_id: String,
     /// API key for agent authentication (required if agent has a registered key)
     pub api_key: Option<String>,
+    /// Host session for deduplication and automatic episode budgeting.
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -944,7 +946,6 @@ impl ProxyHandler {
         };
 
         let tags = vec![
-            "auto-inferred".to_string(),
             match inferred.source {
                 memvault_core::outcome_inference::InferenceSource::Rule => "inferred:rule",
                 memvault_core::outcome_inference::InferenceSource::Llm => "inferred:llm",
@@ -964,14 +965,28 @@ impl ProxyHandler {
             source_agent: SourceAgent {
                 id: params.agent_id,
                 agent_type: "dsh".to_string(),
-                session_id: None,
+                session_id: params.session_id,
             },
         };
 
-        let recorded =
-            memvault_core::episode::record_outcome(self.store.as_ref(), input.clone(), None)
-                .await
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let recorded = memvault_core::episode::record_inferred_outcome(
+            self.store.as_ref(),
+            input.clone(),
+            None,
+        )
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        if let Some(retained_id) = recorded.retained_episode_id() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "Automatic episode budget reached for this session; no episode written (retained {retained_id})"
+            ))]));
+        }
+        if let Some(duplicate_id) = &recorded.duplicate_of {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "Outcome already recorded for this session (duplicate of {duplicate_id})"
+            ))]));
+        }
 
         let mut lesson_text: Option<String> = None;
         match memvault_core::reflection::reflect_and_store(
@@ -3464,6 +3479,7 @@ mod tests {
 
     fn infer_outcome_params(evidence: OutcomeEvidenceParams) -> InferOutcomeParams {
         InferOutcomeParams {
+            session_id: None,
             evidence,
             judge_context: String::new(),
             namespace: "global".to_string(),

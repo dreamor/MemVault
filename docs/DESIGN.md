@@ -1516,14 +1516,31 @@ Two extraction-side guards keep auto-learning from turning observations into
 standing truth. First, a fact about the user's local machine or toolchain
 (“the Codex CLI is not installed”, “本机没有安装…”, PATH/version statements)
 keeps its fact type but is tagged `env:state` + `review:required` and has its
-confidence discounted by 10%. It remains reviewable rather than being rejected,
-but it cannot bind a future agent until a human confirms it; a later probe or
-user correction can supersede it. Second, an episode inferred automatically
-(`auto-inferred` tag) is limited per host session to
+confidence discounted by 10%. Review confirms the recorded observation, not
+its applicability to every machine or execution mode. Live extraction may
+stamp a fingerprint of `MEMVAULT_ENVIRONMENT_ID`, `MEMVAULT_ENVIRONMENT_MODE`,
+and `MEMVAULT_ENVIRONMENT_REVISION` in `env:scope:v1:<digest>`. Set all three
+only on a process dedicated to a single execution environment; a shared
+service that cannot establish the client environment must leave them unset.
+Rotate the revision whenever toolchain or configuration changes could
+invalidate observations. Approval never fills in missing scope. Reviewed
+observations can enter session injection only when the current fingerprint
+matches and their `expires_at` is still in the future (state TTL defaults to
+14 days). Older unscoped records remain inspectable but are not injected. Scope
+is an applicability check, not authentication or an access boundary. Portable
+instruction sync and promotion exclude environment observations; delta writes
+only match two observations when both have the same known scope. Preserve
+mode can store them; portable structured fact resolution does not accept them.
+
+Second, automatically inferred episodes are limited per host session to
 `MEMVAULT_AUTO_EPISODE_MAX_PER_HOUR` (default 5, `0` disables) within a rolling
-hour. Session-scoped idempotency still runs first, so a re-inference of the same
-request returns the original episode; only genuinely new inferred outcomes are
-throttled. Explicit `record_outcome` calls are never capped.
+hour. The entry point determines whether the outcome is automatic; the
+`auto-inferred` tag records that provenance. Session deduplication runs first.
+`duplicate` means the same outcome is already recorded; `throttled` means this
+attempt wrote no episode and produced no lesson or effectiveness evaluation.
+The last retained episode ID is diagnostic only, not the attempted outcome.
+Explicit `record_outcome` calls are exempt from this budget. Without a session
+ID, no session-scoped deduplication or budget is applied.
 
 REST/MCP direct saves and extraction with `auto_save=true` share
 `memvault-mcp::write_service`: candidate preflight, bounded lazy-provider
@@ -2510,7 +2527,7 @@ agents:
 | **Write** | all agents write to the same store | data is naturally shared; `source_agent` records the origin |
 | **Read** | every agent reads every memory | no isolation in Phase 1 |
 | **Inject** | non-MUST ranked per agent; MUST shared by all | `exclude_types` is a soft score penalty (×0.3) and MUST is exempt; `namespace_filter` is a hint, not an access boundary |
-| **Review** | one review benefits all agents | approved `human_reviewed: true` applies globally |
+| **Review** | one review benefits all agents | `human_reviewed` records approval; environment facts also need matching scope and a live validity window |
 | **Compliance** | aggregate, filterable per agent | `compliance_events` rows keyed by `inject_session_id` + `agent_id`; `get_compliance_report` takes an optional `agent_id` (§13.9) |
 | **Forgetting** | applies globally | once archived, no agent receives it |
 

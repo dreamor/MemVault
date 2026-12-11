@@ -259,8 +259,9 @@ pub fn state_fact_expiry(
     content: &str,
     memory_type: &MemoryType,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
-    (*memory_type == MemoryType::Fact && is_state_like_fact(content))
-        .then(|| chrono::Utc::now() + chrono::Duration::days(state_fact_ttl_days()))
+    (*memory_type == MemoryType::Fact
+        && (is_state_like_fact(content) || is_environment_fact(content)))
+    .then(|| chrono::Utc::now() + chrono::Duration::days(state_fact_ttl_days()))
 }
 
 /// Give an extracted state-like fact a validity window and provenance tag.

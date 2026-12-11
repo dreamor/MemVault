@@ -678,13 +678,12 @@ async fn record_outcome(
     // new episode — skip reflection/effectiveness so the original outcome's
     // lesson is not distilled or judged a second time.
     let duplicate_of = recorded.duplicate_of.clone();
-    let is_duplicate = duplicate_of.is_some();
     let throttled = recorded.throttled;
     let llm = state.llm_extractor.get().await;
 
     // Reflection is best-effort: a failed lesson must not lose the outcome.
     let mut lesson_json = serde_json::Value::Null;
-    if !is_duplicate {
+    if recorded.written() {
         match memvault_core::reflection::reflect_and_store(
             state.store.as_ref(),
             &recorded.memory.id,
@@ -715,7 +714,9 @@ async fn record_outcome(
     // the same agent (see `crates/memvault-core/src/effectiveness.rs`).
     // Best-effort — no judge configured means 0 judged, never fabricated.
     let mut effectiveness_judged = 0usize;
-    if !is_duplicate && let Some(ref cs) = state.compliance {
+    if recorded.written()
+        && let Some(ref cs) = state.compliance
+    {
         match memvault_core::effectiveness::judge_recent_injections(
             cs,
             state.store.as_ref(),
@@ -729,7 +730,7 @@ async fn record_outcome(
         }
     }
 
-    if !is_duplicate {
+    if recorded.written() {
         metrics::counter!("memvault_outcomes_recorded_total").increment(1);
     }
     Ok(ApiResponse::success(serde_json::json!({
@@ -738,6 +739,7 @@ async fn record_outcome(
         "embedded": recorded.embedded,
         "duplicate_of": duplicate_of,
         "throttled": throttled,
+        "status": recorded.recording_status(),
         "lesson": lesson_json,
         "effectiveness_judged": effectiveness_judged,
         "flagged_skills": recorded.flagged_skills,
