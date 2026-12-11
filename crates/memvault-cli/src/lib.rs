@@ -2351,7 +2351,6 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 // from a human/agent-reported one — these outcomes land in
                 // the review queue exactly like any other, never auto-trusted.
                 let mut tags = tags.unwrap_or_default();
-                tags.push("auto-inferred".to_string());
                 tags.push(
                     match inferred.source {
                         memvault_core::outcome_inference::InferenceSource::Rule => "inferred:rule",
@@ -2404,20 +2403,24 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 }
             };
 
-            let recorded = memvault_core::episode::record_outcome(
-                store.as_ref(),
-                input.clone(),
-                embedder.as_deref(),
-            )
-            .await?;
-            if recorded.throttled {
+            let recorded = if infer {
+                memvault_core::episode::record_inferred_outcome(
+                    store.as_ref(),
+                    input.clone(),
+                    embedder.as_deref(),
+                )
+                .await?
+            } else {
+                memvault_core::episode::record_outcome(
+                    store.as_ref(),
+                    input.clone(),
+                    embedder.as_deref(),
+                )
+                .await?
+            };
+            if let Some(retained_id) = recorded.retained_episode_id() {
                 println!(
-                    "Automatic episode budget reached for this session (kept {}): {}",
-                    recorded
-                        .duplicate_of
-                        .as_deref()
-                        .unwrap_or(recorded.memory.id.as_str()),
-                    recorded.memory.id
+                    "Automatic episode budget reached for this session; no episode written (retained {retained_id})"
                 );
                 return Ok(());
             }
@@ -3054,6 +3057,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             // Explicit --transcript wins over the payload's transcript_path.
             let transcript_path =
                 transcript.or_else(|| hook.as_ref().and_then(|h| h.transcript_path.clone()));
+            let live_observation = via_hook || transcript_path.is_none();
             let Some(ResolvedExtract {
                 segments,
                 friction,
@@ -3183,6 +3187,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                         mem.tags = e.tags.clone();
                         mem.confidence = e.confidence;
                         memvault_core::extractor::apply_fact_validity(&e, &mut mem);
+                        memvault_core::environment::capture_scope(&mut mem, live_observation);
                         mem.human_reviewed = approve;
                         mem.friction_evidence = friction
                             .as_ref()
@@ -3770,6 +3775,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     mem.tags = extracted.tags.clone();
                     mem.confidence = extracted.confidence;
                     memvault_core::extractor::apply_fact_validity(&extracted, &mut mem);
+                    memvault_core::environment::capture_scope(&mut mem, false);
                     // Without --approve this is still an unreviewed import:
                     // `ai_generated=false` makes `is_trusted()` accept it
                     // immediately and bypasses MEMVAULT_INJECT_REQUIRE_REVIEW.
@@ -3780,10 +3786,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                         mem.namespace = ns.clone();
                     }
 
-                    if let Some(dup) = dedup
-                        .check_duplicate(&mem.content, Some(&mem.namespace))
-                        .await?
-                    {
+                    if let Some(dup) = dedup.check_duplicate_for_memory(&mem).await? {
                         duplicate_count += 1;
                         println!(
                             "  duplicate of {}: \"{}\" — skipped",
@@ -4125,6 +4128,12 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     }
                     if ex.expired > 0 {
                         println!("  {} past their expires_at bound", ex.expired);
+                    }
+                    if ex.environment_scoped > 0 {
+                        println!(
+                            "  {} environment facts are not portable",
+                            ex.environment_scoped
+                        );
                     }
                     if ex.unreviewed > 0 {
                         println!(

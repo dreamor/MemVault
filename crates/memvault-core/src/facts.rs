@@ -257,6 +257,9 @@ pub(crate) fn resolve_eligibility(
     memory: &Memory,
     context: &FactWriteContext,
 ) -> Option<&'static str> {
+    if crate::environment::is_environment_fact(memory) {
+        return Some("environment observations cannot be resolved in a portable fact stream");
+    }
     let Some(producer) = context.producer_id() else {
         return Some("a verified producer is required");
     };

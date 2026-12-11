@@ -1304,12 +1304,9 @@ impl MemVaultMcp {
             )]));
         };
 
-        // Provenance tags: an auto-inferred outcome must stay distinguishable
-        // from a human/agent-reported one — same review-queue trust level
-        // either way (record_outcome never special-cases provenance), but a
-        // reviewer or a future bench filter needs to tell them apart.
+        // The core stamps automatic origin; also retain the inference method
+        // for review and evaluation.
         let mut tags = params.tags;
-        tags.push("auto-inferred".to_string());
         tags.push(
             match inferred.source {
                 memvault_core::outcome_inference::InferenceSource::Rule => "inferred:rule",
@@ -1338,7 +1335,7 @@ impl MemVaultMcp {
         // provider so an outcome recorded right after startup keeps its vector.
         // Backfill covers the cold-download case.
         let embedder = self.embedder.get_timeout(EMBED_WRITE_WAIT).await;
-        let recorded = memvault_core::episode::record_outcome(
+        let recorded = memvault_core::episode::record_inferred_outcome(
             self.store.as_ref(),
             input.clone(),
             embedder.as_deref(),
@@ -1356,7 +1353,7 @@ impl MemVaultMcp {
         let is_duplicate = duplicate_of.is_some();
 
         let mut lesson_json = serde_json::Value::Null;
-        if !is_duplicate {
+        if recorded.written() {
             match memvault_core::reflection::reflect_and_store(
                 self.store.as_ref(),
                 &recorded.memory.id,
@@ -1380,7 +1377,9 @@ impl MemVaultMcp {
         }
 
         let mut effectiveness_judged = 0usize;
-        if !is_duplicate && let Some(ref cs) = self.compliance {
+        if recorded.written()
+            && let Some(ref cs) = self.compliance
+        {
             match memvault_core::effectiveness::judge_recent_injections(
                 cs,
                 self.store.as_ref(),
@@ -1395,16 +1394,20 @@ impl MemVaultMcp {
         }
 
         let result = serde_json::json!({
-            "status": if is_duplicate { "duplicate" } else { "recorded" },
-            "id": recorded.memory.id,
-            "outcome": recorded.memory.content,
+            "status": recorded.recording_status(),
+            "id": recorded.outcome_memory().map(|m| &m.id),
+            "outcome": recorded.outcome_memory().map(|m| &m.content),
             "duplicate_of": duplicate_of,
+            "throttled": recorded.throttled,
+            "retained_episode_id": recorded.retained_episode_id(),
             "inference_source": format!("{:?}", inferred.source).to_lowercase(),
             "inference_confidence": inferred.confidence,
             "lesson": lesson_json,
             "effectiveness_judged": effectiveness_judged,
             "flagged_skills": recorded.flagged_skills,
-            "note": if is_duplicate {
+            "note": if recorded.throttled {
+                "automatic episode budget reached for this session; no episode written"
+            } else if is_duplicate {
                 "outcome already recorded for this session — no duplicate lesson written"
             } else {
                 "outcome recorded — a failure/partial distills a lesson for similar future tasks"
@@ -4275,6 +4278,69 @@ mod tests {
         assert!(episode_mem.tags.contains(&"auto-inferred".to_string()));
         assert!(episode_mem.tags.contains(&"inferred:rule".to_string()));
         assert!(!episode_mem.human_reviewed);
+    }
+
+    #[tokio::test]
+    async fn test_infer_outcome_throttle_is_not_a_duplicate_or_an_outcome() {
+        let (server, _comp) = build_server(false);
+        let metrics = crate::metrics_setup::install_recorder();
+        let params = |task: String| {
+            let mut p = infer_outcome_params(
+                OutcomeEvidenceParams {
+                    task: Some(task),
+                    retry_hits: 2,
+                    rejection_hits: 0,
+                    correction_hits: 0,
+                    terminal: "unresolved_tool_error".into(),
+                    terminal_detail: Some("cargo test failed twice".into()),
+                },
+                "",
+            );
+            p.session_id = Some("sess-budget".into());
+            p
+        };
+        let mut last_id = serde_json::Value::Null;
+        for i in 0..memvault_core::episode::DEFAULT_AUTO_EPISODE_MAX_PER_HOUR {
+            let response: serde_json::Value = serde_json::from_str(&tool_text(
+                server
+                    .infer_outcome(Parameters(params(format!(
+                        "fix failing checkout test number {i}"
+                    ))))
+                    .await,
+            ))
+            .unwrap();
+            assert_eq!(response["status"], "recorded");
+            last_id = response["id"].clone();
+        }
+        let text = tool_text(
+            server
+                .infer_outcome(Parameters(params(
+                    "investigate the failing shipping integration".into(),
+                )))
+                .await,
+        );
+        let response: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["status"], "throttled");
+        assert_eq!(response["throttled"], true);
+        assert_eq!(response["retained_episode_id"], last_id);
+        for key in ["id", "outcome", "duplicate_of", "lesson"] {
+            assert!(response[key].is_null(), "{key}: {text}");
+        }
+        assert_eq!(response["effectiveness_judged"], 0);
+        assert_eq!(
+            server
+                .store
+                .list_episodes(EpisodeFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            memvault_core::episode::DEFAULT_AUTO_EPISODE_MAX_PER_HOUR
+        );
+        assert!(metrics.render().lines().any(|line| {
+            line.starts_with("memvault_episode_recording_total{")
+                && line.contains("status=\"throttled\"")
+                && line.contains("origin=\"automatic\"")
+        }));
     }
 
     /// 回归:同一 session/证据重复 infer_outcome 时,episode 会去重,但 lesson

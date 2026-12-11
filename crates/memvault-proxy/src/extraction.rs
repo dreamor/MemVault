@@ -273,6 +273,7 @@ impl ResponseExtractor {
             mem.tags.push(format!("method:{method}"));
             mem.confidence = e.confidence;
             memvault_core::extractor::apply_fact_validity(&e, &mut mem);
+            memvault_core::environment::capture_scope(&mut mem, true);
             mem.ai_generated = true;
             mem.human_reviewed = false;
             mem.layer = match e.priority {

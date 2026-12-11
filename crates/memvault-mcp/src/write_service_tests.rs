@@ -2246,4 +2246,8 @@ fn extraction_memories_marks_environment_facts_for_review() {
     );
     assert!(memory.tags.contains(&"method:llm".to_string()));
     assert!((memory.confidence - 0.81).abs() < 1e-9);
+    assert!(
+        memory.expires_at.is_some(),
+        "timestamp parsing must not clear the default TTL"
+    );
 }
