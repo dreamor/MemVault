@@ -115,6 +115,16 @@ alert push; recommended setup:
 3. Add threshold alerts on business metrics (injection count / compliance rate
    / inbox backlog) as needed
 
+`memvault_episode_recording_total{origin,status}` counts recording decisions
+reaching the episode store. `origin` is `automatic` or `explicit`; `status` is
+`recorded`, `duplicate`, or `throttled`. For example, use
+`increase(memvault_episode_recording_total{origin="automatic",status="throttled"}[1h])`
+to identify coverage lost to the budget. A skipped recording is **not** a
+successful task or evidence that nothing went wrong. The series is process-local
+unless scraped, contains no session IDs, and does not measure all sessions or
+all inference skips. For CLI-only hooks, use the throttle warning in their
+output/logs. Episode-only statistics describe recorded outcomes, not all work.
+
 ### Compliance bookkeeping
 
 `compliance_events` rows are opened at `SessionStart`. At `SessionEnd` the

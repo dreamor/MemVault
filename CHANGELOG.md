@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Automatic outcome recording distinguishes budget skips from duplicates, and
+  does not return a retained episode as the skipped task's outcome. Explicit
+  outcomes are exempt regardless of caller-supplied tags. Prometheus reports
+  recording decisions separately from task outcomes.
+- Reviewed environment observations are injected only in a matching execution
+  environment while still fresh. Unscoped observations remain reviewable but
+  cannot become portable instructions; extraction preserves their default TTL.
+
 - Transcript outcome inference now treats question intent as low-value even
   when the question contains an analysis verb, and a transcript-derived
   success needs an actual tool call or assistant work event rather than a long

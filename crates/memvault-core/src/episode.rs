@@ -72,10 +72,34 @@ pub struct RecordedOutcome {
     /// downstream reflection/effectiveness on a duplicate.
     pub duplicate_of: Option<String>,
     /// True when the episode was not written because this session had already
-    /// reached its automatic-episode budget for the current hour. The returned
-    /// `memory`/`duplicate_of` point at the most recent retained episode so
-    /// callers can skip reflection/effectiveness exactly like a duplicate.
+    /// reached its automatic-episode budget for the current hour. `memory`
+    /// then refers to the last retained episode, not the attempted outcome.
     pub throttled: bool,
+}
+
+impl RecordedOutcome {
+    pub fn recording_status(&self) -> &'static str {
+        if self.throttled {
+            "throttled"
+        } else if self.duplicate_of.is_some() {
+            "duplicate"
+        } else {
+            "recorded"
+        }
+    }
+
+    pub fn written(&self) -> bool {
+        !self.throttled && self.duplicate_of.is_none()
+    }
+
+    pub fn retained_episode_id(&self) -> Option<&str> {
+        self.throttled.then_some(self.memory.id.as_str())
+    }
+
+    /// No episode represents this attempt when it was budget-suppressed.
+    pub fn outcome_memory(&self) -> Option<&Memory> {
+        (!self.throttled).then_some(&self.memory)
+    }
 }
 
 /// Human-searchable content for an episode memory: status tag + task, with
@@ -545,9 +569,42 @@ pub(crate) fn request_groups_overlap(previous: &[usize], current: &[usize]) -> b
 /// lessons/instructions happens in the reflection step, not here.
 pub async fn record_outcome(
     store: &dyn MemoryStore,
-    mut input: OutcomeInput,
+    input: OutcomeInput,
     embedder: Option<&dyn EmbeddingProvider>,
 ) -> Result<RecordedOutcome> {
+    record_with_origin(store, input, embedder, false).await
+}
+
+pub async fn record_inferred_outcome(
+    store: &dyn MemoryStore,
+    input: OutcomeInput,
+    embedder: Option<&dyn EmbeddingProvider>,
+) -> Result<RecordedOutcome> {
+    record_with_origin(store, input, embedder, true).await
+}
+
+async fn record_with_origin(
+    store: &dyn MemoryStore,
+    input: OutcomeInput,
+    embedder: Option<&dyn EmbeddingProvider>,
+    automatic: bool,
+) -> Result<RecordedOutcome> {
+    let outcome = record_episode(store, input, embedder, automatic).await?;
+    let origin = if automatic { "automatic" } else { "explicit" };
+    metrics::counter!("memvault_episode_recording_total", "origin" => origin, "status" => outcome.recording_status()).increment(1);
+    Ok(outcome)
+}
+
+async fn record_episode(
+    store: &dyn MemoryStore,
+    mut input: OutcomeInput,
+    embedder: Option<&dyn EmbeddingProvider>,
+    automatic: bool,
+) -> Result<RecordedOutcome> {
+    input.tags.retain(|tag| tag != AUTO_INFERRED_TAG);
+    if automatic {
+        input.tags.push(AUTO_INFERRED_TAG.to_string());
+    }
     for (field, text) in [
         ("task", Some(input.task.as_str())),
         ("task_type", input.task_type.as_deref()),
@@ -640,9 +697,9 @@ pub async fn record_outcome(
 
         // A long session may infer a genuinely different task on every Stop.
         // Session-scoped idempotency above cannot catch those, so cap only
-        // automatic episodes within a rolling hour. Manual recordings carry no
-        // `auto-inferred` tag and remain append-only.
-        if input.tags.iter().any(|tag| tag == AUTO_INFERRED_TAG) {
+        // automatic episodes within a rolling hour. Explicit recordings are
+        // exempt from the budget but still participate in deduplication.
+        if automatic {
             let limit = auto_episode_limit_per_hour();
             if limit > 0 {
                 let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
@@ -674,7 +731,7 @@ pub async fn record_outcome(
                         attributed_skill: None,
                         flagged_skills: Vec::new(),
                         skill_draft_id: None,
-                        duplicate_of: Some(newest_id.clone()),
+                        duplicate_of: None,
                         throttled: true,
                     });
                 }
@@ -1486,21 +1543,29 @@ mod tests {
         let store = SqliteStore::in_memory().unwrap();
         let mut last = None;
         for i in 0..5 {
-            let mut candidate = input(
+            let candidate = input(
                 &format!("investigate service issue {i}"),
                 OutcomeStatus::Partial,
             );
-            candidate.tags.push(AUTO_INFERRED_TAG.into());
-            let recorded = record_outcome(&store, candidate, None).await.unwrap();
+            let recorded = record_inferred_outcome(&store, candidate, None)
+                .await
+                .unwrap();
             assert!(!recorded.throttled);
             last = Some(recorded.memory.id);
         }
 
-        let mut sixth = input("investigate service issue 5", OutcomeStatus::Partial);
-        sixth.tags.push(AUTO_INFERRED_TAG.into());
-        let throttled = record_outcome(&store, sixth, None).await.unwrap();
-        assert!(throttled.throttled);
-        assert_eq!(throttled.duplicate_of.as_deref(), last.as_deref());
+        let repeat = input("investigate service issue 4", OutcomeStatus::Partial);
+        let duplicate = record_inferred_outcome(&store, repeat, None).await.unwrap();
+        assert_eq!(duplicate.recording_status(), "duplicate");
+        let sixth = input("investigate service issue 5", OutcomeStatus::Partial);
+        let throttled = record_inferred_outcome(&store, sixth.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(throttled.recording_status(), "throttled");
+        assert!(throttled.duplicate_of.is_none());
+        assert!(!throttled.written());
+        assert!(throttled.outcome_memory().is_none());
+        assert_eq!(throttled.retained_episode_id(), last.as_deref());
         assert_eq!(
             store
                 .list_episodes(EpisodeFilter::default())
@@ -1509,6 +1574,17 @@ mod tests {
                 .len(),
             5,
             "the sixth automatic episode within an hour must be suppressed"
+        );
+        let mut explicit = sixth;
+        explicit.tags.push(AUTO_INFERRED_TAG.into());
+        let recorded = record_outcome(&store, explicit, None).await.unwrap();
+        assert!(recorded.written());
+        assert!(
+            !recorded
+                .memory
+                .tags
+                .iter()
+                .any(|tag| tag == AUTO_INFERRED_TAG)
         );
     }
 

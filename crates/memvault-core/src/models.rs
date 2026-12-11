@@ -980,6 +980,8 @@ pub enum InjectSkipReason {
     /// sessions with no trace anywhere — the exact failure the
     /// `SessionInjection` doc comment exists to prevent.
     ArchivedLayer,
+    /// The environment observation is not approved, current, and in scope.
+    EnvironmentNotApplicable,
     /// The memory's valid-time window had already closed when it was
     /// considered for injection. Recorded for back-link paths (for example an
     /// episode pointing at a lesson) that fetch by id instead of going through
@@ -1000,6 +1002,7 @@ impl std::fmt::Display for InjectSkipReason {
             InjectSkipReason::UnreviewedGated => "unreviewed-gated",
             InjectSkipReason::UnreviewedMustGated => "unreviewed-must-gated",
             InjectSkipReason::ArchivedLayer => "archived-layer",
+            InjectSkipReason::EnvironmentNotApplicable => "environment-not-applicable",
             InjectSkipReason::Expired => "expired",
         };
         write!(f, "{s}")

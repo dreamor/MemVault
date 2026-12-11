@@ -243,6 +243,11 @@ impl SyncEngine {
         let mut selected: Vec<SearchResult> = Vec::new();
 
         for mem in all {
+            // Portable rule files have no runtime check for the observation scope.
+            if crate::environment::is_environment_fact(&mem) {
+                excluded.environment_scoped += 1;
+                continue;
+            }
             if mem.superseded_by.is_some() {
                 excluded.superseded += 1;
                 continue;
@@ -283,6 +288,7 @@ impl SyncEngine {
                 pending_proposal = excluded.pending_proposal,
                 expired = excluded.expired,
                 unreviewed = excluded.unreviewed,
+                environment_scoped = excluded.environment_scoped,
                 "sync held memories back from the generated instruction files"
             );
         }
@@ -894,11 +900,17 @@ pub struct SyncExclusions {
     pub expired: usize,
     /// Dropped by §13.8's review gate (`MEMVAULT_INJECT_REQUIRE_REVIEW`, default on).
     pub unreviewed: usize,
+    /// Environment observations are not portable instructions.
+    pub environment_scoped: usize,
 }
 
 impl SyncExclusions {
     pub fn total(&self) -> usize {
-        self.superseded + self.pending_proposal + self.expired + self.unreviewed
+        self.superseded
+            + self.pending_proposal
+            + self.expired
+            + self.unreviewed
+            + self.environment_scoped
     }
 }
 
@@ -1314,6 +1326,17 @@ mod tests {
         let lapsed_id = lapsed.id.clone();
         store.save(lapsed).await.unwrap();
 
+        let mut environment = reviewed(Memory::new(
+            MemoryType::Fact,
+            "the local CLI is installed".into(),
+            Priority::Must,
+            agent.clone(),
+        ));
+        environment
+            .tags
+            .push(crate::extractor::ENVIRONMENT_FACT_TAG.into());
+        let environment = store.save(environment).await.unwrap();
+
         // Pending proposal (§9.3.1): a change awaiting review, not current truth.
         let proposal = crate::proposal::propose_text_edit(
             store.as_ref(),
@@ -1349,6 +1372,8 @@ mod tests {
             "the live replacement must still be written"
         );
 
+        assert!(!ids.contains(&environment.id.as_str()));
+        assert_eq!(excluded.environment_scoped, 1);
         assert_eq!(excluded.superseded, 1);
         assert_eq!(excluded.expired, 1);
         assert_eq!(excluded.pending_proposal, 1);
@@ -1358,6 +1383,7 @@ mod tests {
                 + excluded.pending_proposal
                 + excluded.expired
                 + excluded.unreviewed
+                + excluded.environment_scoped
         );
     }
 
@@ -1450,8 +1476,9 @@ mod tests {
             pending_proposal: 2,
             expired: 3,
             unreviewed: 4,
+            environment_scoped: 5,
         };
-        assert_eq!(ex.total(), 10);
+        assert_eq!(ex.total(), 15);
         assert_eq!(SyncExclusions::default().total(), 0);
     }
 
