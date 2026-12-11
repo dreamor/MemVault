@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   context add valuable memories over current extraction, without writing to the
   database or claiming a result before the offline sample is scored.
 
+- Private sample preparation for the memory-review experiment
+  (`docs/experiments/memory_review_session_prep.py`): imports Codex and Claude Code
+  rollouts, redacts secrets/emails/IPs/home paths, skips sidechains, emits a private
+  curation index, applies stratum labels and validates sample composition, baseline
+  coverage and residual privacy flags. The tool refuses to write private output
+  inside the repository by default. The compact prompt profile and a one-shot retry
+  for local-model repetition loops are available for small offline models.
+
 ## [0.8.1] - 2026-12-11
 
 ### Added
