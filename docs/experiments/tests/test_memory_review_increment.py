@@ -98,6 +98,16 @@ class ContextArmTests(unittest.TestCase):
         self.assertIn("EXISTING MEMORIES", rendered)
         self.assertIn("not independent evidence", rendered)
 
+    def test_fit_bundle_bounds_a_thousand_turn_session(self):
+        session = session_with(
+            [message(seq, "user", f"message {seq} " + "x" * 100) for seq in range(100)]
+        )
+        bundle = mri.build_context_bundle(session, "a1")
+        rendered = mri.render_context(bundle, max_chars=2000)
+        self.assertLessEqual(len(rendered), 2100)
+        self.assertIn("[turn 99", rendered)
+        self.assertIn("context truncated", rendered)
+
 
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
@@ -153,6 +163,15 @@ class ParsingTests(unittest.TestCase):
         self.assertIsNone(parsed)
         self.assertIn("no JSON object", error)
 
+    def test_parse_json_object_ignores_trailing_model_prose(self):
+        text = (
+            '{"decision":"no_op","reason":"thin evidence","memories":[]}'
+            " The assistant then explained itself and emitted {not json}."
+        )
+        parsed, error = mri.parse_json_object(text)
+        self.assertIsNone(error)
+        self.assertEqual(parsed["decision"], "no_op")
+
     def test_annotation_template_carries_scope_and_relation(self):
         data = {
             "candidates": [
@@ -176,6 +195,32 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(row["proposed_scope"], {"namespace": "alpha-api"})
         self.assertEqual(row["relation_to_existing"]["type"], "scope_variant")
         self.assertTrue(row["harness_grounded"])
+
+    def test_blind_template_omits_arm_and_stratum(self):
+        data = {
+            "candidates": [
+                {
+                    "candidate_id": "c1",
+                    "session_id": "s1",
+                    "stratum": "correction",
+                    "arm": "c1",
+                    "memory_type": "preference",
+                    "content": "claim",
+                }
+            ]
+        }
+        row = mri.annotation_template(data, blind=True)[0]
+        self.assertNotIn("arm", row)
+        self.assertNotIn("stratum", row)
+        self.assertEqual(row["candidate_id"], "c1")
+
+    def test_compact_prompt_profile_stays_short(self):
+        session = session_with([message(0, "user", "部署前先检查 migration 锁。")])
+        prompt = mri.build_prompt(session, "a1", "context", profile="compact")
+        self.assertIn("Return only the JSON object now.", prompt)
+        self.assertNotIn(mri.SCHEMA_TEXT, prompt)
+        with self.assertRaises(ValueError):
+            mri.build_prompt(session, "a1", "context", profile="missing")
 
 
 class ScoringTests(unittest.TestCase):
@@ -205,6 +250,11 @@ class ScoringTests(unittest.TestCase):
     def test_increment_negative_controls_and_review_burden(self):
         data = {
             "run": {"session_count": 2},
+            "session_runs": [
+                {"session_id": "s1", "stratum": "correction", "arm": "a1", "error": None},
+                {"session_id": "s1", "stratum": "correction", "arm": "b", "error": None},
+                {"session_id": "neg", "stratum": "negative", "arm": "b", "error": "invalid JSON"},
+            ],
             "sessions": [
                 {"session_id": "s1", "stratum": "correction"},
                 {"session_id": "neg", "stratum": "negative"},
@@ -236,6 +286,10 @@ class ScoringTests(unittest.TestCase):
         b = report["summary"]["b"]
         self.assertEqual(b["candidate_count"], 3)
         self.assertAlmostEqual(b["duplicate_rate"], 1 / 3)
+        self.assertEqual(b["model_run_count"], 2)
+        self.assertEqual(b["error_run_count"], 1)
+        self.assertEqual(b["error_rate"], 0.5)
+        self.assertEqual(b["candidates_per_valid_run"], 3.0)
 
         incremental = report["incremental"]["b"]
         self.assertEqual(incremental["new_vs_a1_candidate_count"], 2)
@@ -244,6 +298,28 @@ class ScoringTests(unittest.TestCase):
 
         self.assertEqual(report["negative_controls"]["a1"]["no_op_accuracy"], 1.0)
         self.assertEqual(report["negative_controls"]["b"]["no_op_accuracy"], 0.0)
+
+    def test_empty_template_rows_are_not_counted_as_annotations(self):
+        data = {
+            "run": {"session_count": 1},
+            "sessions": [{"session_id": "s1", "stratum": "correction"}],
+            "candidates": [self.candidate("c1", "a1", "s1", "claim A")],
+        }
+        template_row = {
+            "candidate_id": "c1",
+            "valuable": None,
+            "grounded": None,
+            "supported": None,
+            "scope_correct": None,
+            "overgeneralized": None,
+            "duplicate": None,
+            "relation": None,
+            "review_seconds": None,
+            "notes": "",
+        }
+        report = mri.score_candidates(data, {"c1": template_row})
+        self.assertEqual(report["summary"]["a1"]["annotated_count"], 0)
+        self.assertEqual(report["annotation_coverage"]["annotated"], 0)
 
 
 class GenerateTests(unittest.TestCase):
@@ -275,6 +351,54 @@ class GenerateTests(unittest.TestCase):
         self.assertIsNone(data["session_runs"][0]["error"])
         self.assertGreater(data["session_runs"][0]["context_chars"], 0)
         self.assertEqual(data["session_runs"][0]["usage"], {"total_tokens": 42})
+
+    def test_generate_candidates_records_prompt_profile(self):
+        session = session_with([message(0, "user", "部署前先检查 migration 锁。")])
+        systems: list[str] = []
+
+        def fake_chat(config, system, user):
+            systems.append(system)
+            return mri.ModelReply(text=json.dumps({"decision": "no_op", "memories": []}))
+
+        data = mri.generate_candidates(
+            [session],
+            ["a1"],
+            mri.ModelConfig(base_url="http://127.0.0.1:1/v1", model="fake"),
+            prompt_profile="compact",
+            chat_fn=fake_chat,
+        )
+        self.assertEqual(len(systems), 1)
+        self.assertIn("ONE coding-agent session", systems[0])
+        self.assertEqual(data["run"]["prompt_profile"], "compact")
+
+    def test_generate_candidates_retries_invalid_json(self):
+        session = session_with([message(0, "user", "部署前先检查 migration 锁。")])
+        payload = parsed_with_one_memory(
+            evidence=[{"turn_seq": 0, "quote": "部署前先检查 migration 锁"}]
+        )
+        replies = iter(
+            [
+                mri.ModelReply(text="not json"),
+                mri.ModelReply(text=json.dumps(payload, ensure_ascii=False)),
+            ]
+        )
+        calls: list[int] = []
+
+        def fake_chat(config, system, user):
+            calls.append(1)
+            return next(replies)
+
+        data = mri.generate_candidates(
+            [session],
+            ["a1"],
+            mri.ModelConfig(base_url="http://127.0.0.1:1/v1", model="fake"),
+            model_retries=1,
+            chat_fn=fake_chat,
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(data["candidates"]), 1)
+        self.assertEqual(data["session_runs"][0]["model_attempts"], 2)
+        self.assertIsNone(data["session_runs"][0]["error"])
 
 
 class FixtureTests(unittest.TestCase):

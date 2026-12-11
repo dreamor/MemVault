@@ -154,6 +154,98 @@ Interpretation:
 * A high `grounded_rate` alone is not success. Every candidate being quotable
   does not prove the quote supports the claim.
 
+## Pilot status (2026-12-11, exploratory)
+
+This is an engineering pilot, not a scored result. No human labels have been
+collected, so precision, incremental value and review burden remain unknown.
+
+* A private 30-session sample was prepared from local Codex and Claude Code
+  rollouts: 9 `correction`, 16 `failure_fix_verify`, 3 `multi_scope`,
+  1 `decision_no_error`, 1 `negative`. The manifest passed all required strata,
+  deleted no sessions, and found no residual secret patterns after redaction.
+* A hosted OpenAI-compatible model (`bailian/deepseek-v4.1-flash`, the configured
+  extraction model) produced 74 candidates with one retry per failed response:
+  65/74 grounded, 35 `preference`, 25 `fact`, 13 `procedure`, 1 `entity`.
+  Arm counts were `a1=18`, `b=17`, `c1=15`, `c2=24`; 21/120 model calls still
+  errored, mostly invalid JSON or empty content.
+* C2 is **not yet a valid existing-memory test** for the private sample: 29/30
+  sessions carried no `existing_memories`, so C2 mostly re-ran C1 with different
+  sampling. The synthetic fixture did carry existing memories, but it is too
+  small to generalize.
+* A local `qwen2.5:3b-instruct` pilot was run on 10 sessions. It produced mostly
+  ungrounded episode summaries and frequently omitted evidence; a compact prompt
+  and a type-policy prompt reduced output but did not make the 3B model suitable
+  for scoring. Local 3B is not a valid substitute for the final model.
+* Many emitted `procedure` memories restate workflows already described by the
+  user or the assistant. A procedure count is therefore not incremental value;
+  human annotation must ask whether the memory is new, reusable and worth the
+  review cost.
+
+Before interpreting the pilot, populate C2 with lexically or semantically
+retrieved existing memories, reduce the model error rate below the agreed gate,
+and annotate the candidates blind to arm where possible.
+
+## Preparing a private sample
+
+`memory_review_session_prep.py` converts local Codex and Claude Code rollouts
+into the session schema. It keeps user/assistant prose, tool calls and tool
+results; drops developer/system messages, reasoning and sub-agent sidechains;
+redacts obvious secrets, emails, IPs and home-directory names; and refuses to
+write private output inside the repository by default.
+
+```bash
+# Codex rollouts (current and archived).
+python3 docs/experiments/memory_review_session_prep.py import-codex \
+  --sessions ~/.codex/sessions ~/.codex/archived_sessions \
+  --out ~/.memvault/experiments/memory-review/codex-sessions.jsonl \
+  --index-out ~/.memvault/experiments/memory-review/codex-index.jsonl \
+  --label imported --environment local
+
+# Claude Code rollouts.
+python3 docs/experiments/memory_review_session_prep.py import-claude \
+  --sessions ~/.claude/projects \
+  --out ~/.memvault/experiments/memory-review/claude-sessions.jsonl \
+  --index-out ~/.memvault/experiments/memory-review/claude-index.jsonl \
+  --label imported-claude --environment local
+
+# Combine, review the private index, then curate with a labels map.
+cat ~/.memvault/experiments/memory-review/codex-sessions.jsonl \
+    ~/.memvault/experiments/memory-review/claude-sessions.jsonl \
+  > ~/.memvault/experiments/memory-review/combined-sessions.jsonl
+
+python3 docs/experiments/memory_review_session_prep.py curate \
+  --sessions ~/.memvault/experiments/memory-review/combined-sessions.jsonl \
+  --labels ~/.memvault/experiments/memory-review/labels.json \
+  --out ~/.memvault/experiments/memory-review/curated-sessions.jsonl \
+  --index-out ~/.memvault/experiments/memory-review/curated-index.jsonl
+
+python3 docs/experiments/memory_review_session_prep.py manifest \
+  --sessions ~/.memvault/experiments/memory-review/curated-sessions.jsonl \
+  --out ~/.memvault/experiments/memory-review/curated-manifest.json \
+  --min-sessions 30 \
+  --require-strata correction,failure_fix_verify,decision_no_error,negative,multi_scope \
+  --strict
+```
+
+The labels file is a private JSON object keyed by hashed `session_id`:
+
+```json
+{
+  "0123456789abcdef": "multi_scope",
+  "fedcba9876543210": {"exclude": true}
+}
+```
+
+`import-*` assigns a heuristic draft stratum. It is deliberately conservative
+for `correction` (explicit "不对 / 错了 / 不是…而是 / actually" signals), but it
+cannot identify every multi-scope session. `scope_path_count > 1` is only a
+proxy. Review `curated-index.jsonl` and fix the labels before scoring.
+
+`manifest` reports counts, required strata, privacy residuals, redactions
+applied, baseline coverage and multi-scope candidates. It writes metadata only,
+never raw session text, and exits nonzero with `--strict` when the sample is not
+ready. A session with a residual secret blocks readiness.
+
 ## Workflow
 
 ```bash
@@ -163,12 +255,17 @@ python3 docs/experiments/memory_review_increment.py generate \
   --out /private/path/candidates.json \
   --arms a0,a1,b,c1,c2 \
   --base-url http://127.0.0.1:11434/v1 \
-  --model qwen2.5:7b
+  --model qwen2.5:3b-instruct \
+  --prompt-profile compact \
+  --frequency-penalty 0.2 \
+  --model-retries 1 \
+  --max-context-chars 8000
 
 # 2. Emit annotation rows (JSONL).
 python3 docs/experiments/memory_review_increment.py template \
   --candidates /private/path/candidates.json \
-  --out /private/path/annotations.jsonl
+  --out /private/path/annotations.jsonl \
+  --blind
 
 # 3. Score completed annotations.
 python3 docs/experiments/memory_review_increment.py score \
@@ -177,9 +274,9 @@ python3 docs/experiments/memory_review_increment.py score \
   --out /private/path/report.json
 ```
 
-The annotation template carries `arm` for bookkeeping. For a blind pass, strip
-the `arm` field before sending rows to annotators and join the labels back by
-`candidate_id`.
+Use `--blind` to omit `arm` and `stratum`; join the completed labels back by
+`candidate_id`. Without `--blind`, the template carries both fields for
+bookkeeping.
 
 Dry-run the context builder without a model:
 
@@ -221,3 +318,14 @@ Model responses are parsed strictly. A response that cannot be parsed, a quote
 that is not visible, a candidate with no evidence, and a relation with a
 missing target are all recorded rather than silently repaired. `no_op` is a
 first-class result.
+
+Two prompt profiles are available. `default` is the full evidence-rule prompt
+used for larger models. `compact` keeps the same evidence rules but shortens
+the output schema for small local models; every model arm in a run must use the
+same profile. A failed JSON parse is not repaired: the run records the error.
+HTTP 500 / repetition-loop failures are retried once with a slightly more
+exploratory sampling profile.
+
+`memory_review_session_prep.py` is a separate local preparation and validation
+tool. It never writes to the database and is not part of the production
+extractor.
