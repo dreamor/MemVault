@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Transcript outcome inference now treats question intent as low-value even
+  when the question contains an analysis verb, and a transcript-derived
+  success needs an actual tool call or assistant work event rather than a long
+  task string alone.
+
+- Explicit MCP/REST `record_outcome` calls skip success episodes whose task
+  summary is a bare acknowledgment, label, or question, and mark sessionless
+  outcomes with an `unattributed` tag so audits can distinguish them from
+  session-backed episodes.
+
 - Windows builds now fall back to `USERPROFILE` when `HOME` is unset, so `~/`
   paths, the default database location, and agent import scans resolve to the
   real user profile instead of the working directory.

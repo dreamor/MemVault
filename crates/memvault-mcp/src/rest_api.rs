@@ -624,6 +624,30 @@ async fn record_outcome(
         }
     };
 
+    let mut tags = req.tags;
+    if status == OutcomeStatus::Success
+        && memvault_core::outcome_inference::is_low_value_explicit_success(&req.task)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse {
+                ok: false,
+                data: None,
+                error: Some(
+                    "success outcome rejected: task summary is too short or question-only; provide a concrete task description, a cause/result, or use transcript/infer_outcome capture"
+                        .to_string(),
+                ),
+            }),
+        ));
+    }
+    if req.session_id.is_none()
+        && !tags
+            .iter()
+            .any(|tag| tag == memvault_core::episode::UNATTRIBUTED_TAG)
+    {
+        tags.push(memvault_core::episode::UNATTRIBUTED_TAG.to_string());
+    }
+
     let input = memvault_core::episode::OutcomeInput {
         outcome_provenance: None,
         task: req.task,
@@ -631,7 +655,7 @@ async fn record_outcome(
         cause: req.cause,
         task_type: req.task_type,
         skill_id: req.skill_id,
-        tags: req.tags,
+        tags,
         namespace: req.namespace,
         source_agent: SourceAgent {
             id: req.agent_id,
@@ -5228,6 +5252,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_outcome_rejects_low_value_success() {
+        let app = spawn_app(false).await;
+        let resp = app
+            .client
+            .post(format!("{}/api/outcome", app.base))
+            .json(&serde_json::json!({
+                "task": "改标注",
+                "status": "success",
+                "agent_id": "tester",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["ok"], false);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("success outcome rejected")
+        );
+    }
+
+    #[tokio::test]
     async fn test_outcome_rejects_invalid_status() {
         let app = spawn_app(false).await;
         let resp = app
@@ -5248,7 +5297,10 @@ mod tests {
     #[tokio::test]
     async fn test_list_episodes_returns_recorded_outcomes() {
         let app = spawn_app(false).await;
-        for (task, status) in [("deploy a", "failure"), ("deploy b", "success")] {
+        for (task, status) in [
+            ("deploy a", "failure"),
+            ("deploy the billing service", "success"),
+        ] {
             let resp = app
                 .client
                 .post(format!("{}/api/outcome", app.base))
