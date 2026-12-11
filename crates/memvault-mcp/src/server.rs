@@ -1112,6 +1112,26 @@ impl MemVaultMcp {
             )
         })?;
 
+        let mut tags = params.tags;
+        if status == OutcomeStatus::Success
+            && memvault_core::outcome_inference::is_low_value_explicit_success(&params.task)
+        {
+            let result = serde_json::json!({
+                "status": "skipped",
+                "note": "success outcome skipped: task summary is too short or question-only; provide a concrete task description, a cause/result, or use transcript/infer_outcome capture",
+            });
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&result).unwrap_or_default(),
+            )]));
+        }
+        if params.session_id.is_none()
+            && !tags
+                .iter()
+                .any(|tag| tag == memvault_core::episode::UNATTRIBUTED_TAG)
+        {
+            tags.push(memvault_core::episode::UNATTRIBUTED_TAG.to_string());
+        }
+
         let input = memvault_core::episode::OutcomeInput {
             outcome_provenance: None,
             task: params.task,
@@ -1119,7 +1139,7 @@ impl MemVaultMcp {
             cause: params.cause,
             task_type: params.task_type,
             skill_id: params.skill_id,
-            tags: params.tags,
+            tags,
             namespace: params.namespace,
             source_agent: SourceAgent {
                 id: params.agent_id,
@@ -4106,6 +4126,39 @@ mod tests {
         assert!(text.contains("recorded"));
         assert!(text.contains("mem_"));
         assert!(text.contains("success"));
+    }
+
+    #[tokio::test]
+    async fn test_tool_record_outcome_success_tags_unattributed_sessionless_call() {
+        let (server, _comp) = build_server(false);
+        let text = tool_text(
+            server
+                .record_outcome(Parameters(outcome_params("deploy the web", "success")))
+                .await,
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let id = value["id"].as_str().expect("episode id");
+        let memory = server.store.get(id).await.unwrap();
+        assert!(
+            memory
+                .tags
+                .iter()
+                .any(|tag| tag == memvault_core::episode::UNATTRIBUTED_TAG),
+            "sessionless explicit outcomes must be marked unattributed"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tool_record_outcome_skips_low_value_success() {
+        let (server, _comp) = build_server(false);
+        let text = tool_text(
+            server
+                .record_outcome(Parameters(outcome_params("改标注", "success")))
+                .await,
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["status"], "skipped");
+        assert!(value.get("id").is_none());
     }
 
     #[tokio::test]

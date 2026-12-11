@@ -19,6 +19,10 @@ use tracing::{debug, warn};
 /// and the MCP `infer_outcome` tool). Only these episodes are throttled; a
 /// caller who explicitly records an outcome is never silently dropped.
 pub const AUTO_INFERRED_TAG: &str = "auto-inferred";
+/// Explicit host/API outcomes recorded without a session id cannot participate
+/// in session-scoped dedupe or attribution. They stay reviewable, but carry
+/// this tag so audits can separate them from session-backed episodes.
+pub const UNATTRIBUTED_TAG: &str = "unattributed";
 
 /// A single long-running session can cross the friction threshold on many
 /// successive Stop events and infer a different task each time. Five distinct
