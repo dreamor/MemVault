@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   inside the repository by default. The compact prompt profile and a one-shot retry
   for local-model repetition loops are available for small offline models.
 
+- Completed the first end-to-end offline pilot for the memory-review experiment:
+  C2 was enriched with read-only, date-bounded existing memories (27/30 sessions),
+  A0 was collected from the production extractor on a scratch database, and all
+  143 candidates received assistant pre-annotations explicitly marked as not
+  human-confirmed. The pilot found no evidence yet for a second review pipeline;
+  current direction is to improve evidence attribution and correction-adjacent
+  context in the existing extractor.
+
+- Added `docs/experiments/memory_review_sources.py` for reproducible baseline and
+  context collection: read-only existing-memory enrichment for C2 and production
+  `memvault-cli extract` output for A0 against a scratch database, with tests and
+  private-path guidance.
+
 ## [0.8.1] - 2026-12-11
 
 ### Added
