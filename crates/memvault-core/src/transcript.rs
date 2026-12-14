@@ -813,6 +813,9 @@ const HOST_CONTEXT_TAGS: &[(&str, &str)] = &[
         "<codex_apps_client_time_context>",
         "</codex_apps_client_time_context>",
     ),
+    // Scheduler wrapper emitted by the Codex desktop app. The nested
+    // `<heartbeat>` body is automation instructions, not a human request.
+    ("<external_automation_run>", "</external_automation_run>"),
     // Scheduled-heartbeat automation turn. It arrives with `role: "user"` but
     // carries the scheduler's saved instructions, not a human request.
     ("<heartbeat>", "</heartbeat>"),
@@ -913,6 +916,29 @@ fn host_context_prefix(line: &str) -> Option<String> {
         changed = true;
     }
     changed.then(|| rest.to_string())
+}
+
+/// Consume a known multi-line automation wrapper even when its opening line
+/// also contains a nested tag (observed as
+/// `<external_automation_run><heartbeat>`). The exact-tag branch below only
+/// matches a standalone opening line; this helper is deliberately limited to
+/// the outer scheduler wrapper so it cannot swallow arbitrary prose.
+fn host_wrapper_end(
+    lines: &[&str],
+    start: usize,
+    open: &str,
+    close: &str,
+) -> Option<(usize, String)> {
+    if !lines[start].trim_start().starts_with(open) {
+        return None;
+    }
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        if let Some(position) = line.find(close) {
+            let tail = line[position + close.len()..].trim().to_string();
+            return Some((index, tail));
+        }
+    }
+    None
 }
 
 /// Empty attachment placeholders may surround human prose on the same line.
@@ -1101,6 +1127,19 @@ fn normalize_user_text(text: &str) -> String {
         };
         if let Some(end) = instruction_preamble_end(&lines, &structural, start) {
             removed[start..=end].fill(true);
+            cursor = end + 1;
+            continue;
+        }
+        if let Some((end, tail)) = host_wrapper_end(
+            &lines,
+            start,
+            "<external_automation_run>",
+            "</external_automation_run>",
+        ) {
+            removed[start..=end].fill(true);
+            if !tail.is_empty() {
+                replacements.insert(end, tail);
+            }
             cursor = end + 1;
             continue;
         }
@@ -2250,6 +2289,42 @@ Explain the failing test";
             "<heartbeat>\n  <automation_id>automation</automation_id>\n</heartbeat>\n\nnow rotate the api key",
         );
         let parsed = parse_turns(&raw);
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].segments.join(" "), "now rotate the api key");
+    }
+
+    #[test]
+    fn drops_external_automation_wrapper_before_heartbeat() {
+        // The desktop app wraps scheduler heartbeats in an outer envelope.
+        // Recognizing only the inner `<heartbeat>` misses the whole turn and
+        // lets automation instructions reach extraction as user prose.
+        let automation = concat!(
+            "<external_automation_run><heartbeat>\n",
+            "  <automation_id>automation</automation_id>\n",
+            "  <instructions>\nrun the ledger audit\n  </instructions>\n",
+            "</heartbeat></external_automation_run>",
+        );
+        let raw = concat!(
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<external_automation_run><heartbeat>\n  <automation_id>automation</automation_id>\n  <instructions>\nrun the ledger audit\n  </instructions>\n</heartbeat></external_automation_run>"}]}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The ledger is clean."}]}}"#,
+            "\n",
+        );
+        let parsed = parse_turns(raw);
+        assert_eq!(parsed.turns.len(), 1, "automation must not be a user turn");
+        assert!(!transcript_to_text(raw).contains("user: "));
+        assert!(is_host_context_only(automation));
+    }
+
+    #[test]
+    fn external_automation_wrapper_keeps_user_text_appended_after_it() {
+        let text = concat!(
+            "<external_automation_run><heartbeat>\n",
+            "  <automation_id>automation</automation_id>\n",
+            "</heartbeat></external_automation_run>\n\n",
+            "now rotate the api key",
+        );
+        let parsed = parse_turns(&codex_user(text));
         assert_eq!(parsed.turns.len(), 1);
         assert_eq!(parsed.turns[0].segments.join(" "), "now rotate the api key");
     }

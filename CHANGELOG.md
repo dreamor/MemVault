@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Hook extraction now filters the Codex desktop
+  `<external_automation_run>` envelope, including the nested
+  `<external_automation_run><heartbeat>` form. Scheduler instructions no longer
+  reach extraction as user prose, while real user text appended after the closing
+  envelope is preserved.
+
+- Hook extraction now runs a bounded source-known precheck before creating Inbox
+  drafts. It reads conventional project root instructions plus up to 64 Markdown
+  files under `docs/` and skips a candidate whose content or instruction is a
+  near-exact restatement (minimum 16 normalized characters, exact containment or
+  trigram recall ≥ 0.88). Repeated claims are still stopped before Inbox
+  insertion by the existing delta-write duplicate gate. The precheck runs only
+  when the hook payload supplies a project `cwd`; it is a lexical precision
+  filter, not semantic approval.
+
 - Memory-review scoring now computes grounded/supported/scope/overgeneralization
   rates over the rows where that field was answered, and reports an
   `answered_counts` block per arm. Annotators may stop once a candidate is

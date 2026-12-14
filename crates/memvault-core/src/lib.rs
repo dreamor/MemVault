@@ -47,6 +47,7 @@ pub mod router;
 pub mod sensitive;
 pub mod session_transcript;
 pub mod sop;
+pub mod source_precheck;
 pub mod storage;
 pub mod sync;
 pub mod trace;

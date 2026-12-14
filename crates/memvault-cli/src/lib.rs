@@ -3163,6 +3163,17 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 println!("Extracted {} memories.", extracted.len());
 
                 if save {
+                    // Inbox precheck: do not create a draft for a rule that is
+                    // already written verbatim or near-verbatim in the
+                    // project's own AGENTS/README/docs. This is intentionally
+                    // limited to hook runs with a host cwd; a manual extract
+                    // has no trustworthy source root. Duplicate claims are
+                    // still handled by MemoryWriter's delta-write gate below.
+                    let source_precheck = hook.as_ref().and_then(|h| h.cwd.as_deref()).map(|cwd| {
+                        memvault_core::source_precheck::SourcePrecheck::load(std::path::Path::new(
+                            cwd,
+                        ))
+                    });
                     // Delta write (docs/DESIGN.md §9.1.1): dedup against
                     // existing memories in the same namespace before
                     // inserting, same as every other save path (`save`,
@@ -3173,6 +3184,21 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     let writer =
                         memvault_core::writer::MemoryWriter::new(store.clone(), embedder.clone());
                     for e in extracted {
+                        let source_match = source_precheck.as_ref().and_then(|precheck| {
+                            precheck.find(&e.content).or_else(|| {
+                                e.instruction
+                                    .as_deref()
+                                    .and_then(|instruction| precheck.find(instruction))
+                            })
+                        });
+                        if let Some(source_match) = source_match {
+                            println!(
+                                "  Skipped: already present in source {} (similarity {:.2})",
+                                source_match.path.display(),
+                                source_match.similarity
+                            );
+                            continue;
+                        }
                         let mut mem = Memory::new(
                             e.memory_type.clone(),
                             e.content.clone(),
@@ -6714,6 +6740,20 @@ mod tests {
         write_temp_transcript("hook-payload-session", &payload)
     }
 
+    fn write_hook_payload_with_session_cwd(
+        transcript_path: &str,
+        session_id: &str,
+        cwd: &std::path::Path,
+    ) -> String {
+        let payload = serde_json::json!({
+            "transcript_path": transcript_path,
+            "session_id": session_id,
+            "cwd": cwd.to_string_lossy(),
+        })
+        .to_string();
+        write_temp_transcript("hook-payload-session-cwd", &payload)
+    }
+
     #[tokio::test]
     async fn test_extract_hook_skips_low_friction_transcript() {
         let db = temp_db();
@@ -6809,6 +6849,103 @@ mod tests {
                 .unwrap()
                 .contains("Friction score"),
         );
+    }
+
+    #[tokio::test]
+    async fn test_extract_hook_skips_claim_already_in_project_docs() {
+        let db = temp_db();
+        let project = std::env::temp_dir().join(format!(
+            "memvault-source-precheck-cli-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("AGENTS.md"),
+            "# Rules\n\nAlways run the formatter before committing.\n",
+        )
+        .unwrap();
+        let transcript_path = write_temp_transcript(
+            "source-known",
+            concat!(
+                r#"{"type":"user","message":{"content":"run the deploy script"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"permission denied"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"permission denied"}]}}"#,
+                "\n",
+            ),
+        );
+        let hook_path =
+            write_hook_payload_with_session_cwd(&transcript_path, "sess-source-known-1", &project);
+        let stub = Arc::new(StubLlmExtractor::returning_when(
+            "deploy",
+            vec![stub_preference(
+                "Always run the formatter before committing",
+            )],
+        ));
+
+        run_with_extract_llm(
+            cli(
+                db.clone(),
+                Commands::Extract {
+                    text: None,
+                    save: true,
+                    agent_id: "codex".to_string(),
+                    transcript: None,
+                    hook_input: Some(hook_path),
+                    approve: false,
+                    source: "auto".to_string(),
+                },
+            ),
+            ExtractLlmMode::Provided(stub),
+        )
+        .await
+        .unwrap();
+
+        let all = list_all(&db).await;
+        assert!(
+            all.iter()
+                .all(|memory| !memory.content.contains("formatter")),
+            "a source-known hook draft must not enter the review inbox"
+        );
+        std::fs::remove_dir_all(project).ok();
+    }
+
+    #[tokio::test]
+    async fn test_extract_save_skips_duplicate_claims_before_inbox() {
+        let db = temp_db();
+        for _ in 0..2 {
+            run(cli(
+                db.clone(),
+                Commands::Extract {
+                    text: Some("I always prefer dark mode".to_string()),
+                    save: true,
+                    agent_id: "cli".to_string(),
+                    transcript: None,
+                    hook_input: None,
+                    approve: false,
+                    source: "auto".to_string(),
+                },
+            ))
+            .await
+            .unwrap();
+        }
+
+        let all = list_all(&db).await;
+        assert_eq!(
+            all.len(),
+            1,
+            "duplicate extraction must not create a second inbox row"
+        );
+        assert!(!all[0].human_reviewed);
     }
 
     #[tokio::test]
