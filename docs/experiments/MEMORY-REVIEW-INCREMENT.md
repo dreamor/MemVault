@@ -2,10 +2,11 @@
 
 Status: **offline harness plus a completed 30-session human pilot (2026-12-14).
 The pilot selected the cheaper B direction — improve correction-adjacent context
-in the existing extractor — and rejected a separate review stage. The arm is not
-production-ready: its safety gates failed on a scope bug that is now fixed, so a
-targeted retest is still required.** This is an offline experiment, not a
-production extraction path.
+in the existing extractor — and rejected a separate review stage. B's
+correction-context behavior is now implemented in the production LLM path, but
+is not production-ready until a targeted retest validates the fixed scope and
+safety gates.** This remains an offline experiment; only the bounded context
+handling has been promoted.
 
 ## Question
 
@@ -395,6 +396,25 @@ the check runs only when the hook payload carries a trustworthy project `cwd`.
 Repeated claims continue to be stopped by the existing delta-write duplicate
 gate before insertion. This is a precision filter, not evidence that a memory is
 supported or appropriately scoped; the targeted pilot retest remains required.
+
+#### Production B context
+
+The production extraction path now carries the B-arm mechanism forward without
+reopening a separate review pipeline. A lexical correction check runs over the
+user turns in the bounded hook window. When a user turn looks like a correction,
+the immediately adjacent assistant prose is added with an explicit
+`Assistant context (not evidence; included only beside a user correction):`
+label. The extraction system prompt says that this context may only disambiguate
+what the user corrected and may never be used as evidence or as the sole source
+of a memory.
+
+Assistant context is still excluded when it is unrelated to a correction, when
+the correction turn contains credential-shaped text, or when the assistant turn
+itself is sensitive. It does not increase the reported user-turn count. When an
+oversized context must be trimmed, correction turns and their labeled windows
+are retained before older ordinary user turns; the remainder is cut at a
+character boundary. This implementation is intentionally deterministic and
+does not add another model call.
 
 ## Filling the A0 and C2 sources
 

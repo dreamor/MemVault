@@ -1236,6 +1236,54 @@ const HOOK_MAX_SEGMENTS: usize = 200;
 /// reporting on while staying inside a normal context window.
 const LLM_CONTEXT_MAX_BYTES: usize = 96_000;
 
+/// Lexical markers used by the B-arm experiment to identify a user
+/// correction. Around such a turn, the adjacent assistant prose is included
+/// as context only, so the model can tell what the user is correcting. This
+/// is deliberately a cheap heuristic: a miss only means we keep the previous
+/// user-only context, while a hit can add at most two bounded context turns.
+const CORRECTION_MARKERS: &[&str] = &[
+    "不对", "不是", "应该", "以后", "别再", "不要", "错了", "更正", "纠正", "actually", "instead",
+    "don't", "do not", "not what", "wrong", "should",
+];
+
+fn is_correction_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    CORRECTION_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+/// Mark assistant segments that are adjacent to an eligible user correction.
+/// Assistant text stays context-only and is never treated as memory evidence;
+/// credential-shaped context is excluded here just as it is from the normal
+/// extraction input.
+fn correction_adjacent_agent_segments(segments: &[(usize, SourceRole, String)]) -> Vec<bool> {
+    let mut selected = vec![false; segments.len()];
+    for (index, (_, role, text)) in segments.iter().enumerate() {
+        if *role != SourceRole::User
+            || !is_correction_text(text)
+            || !memvault_core::sensitive::scan(text).is_empty()
+        {
+            continue;
+        }
+        for neighbor in [index.checked_sub(1), index.checked_add(1)]
+            .into_iter()
+            .flatten()
+        {
+            let Some((_, neighbor_role, neighbor_text)) = segments.get(neighbor) else {
+                continue;
+            };
+            if *neighbor_role == SourceRole::Agent
+                && !neighbor_text.trim().is_empty()
+                && memvault_core::sensitive::scan(neighbor_text).is_empty()
+            {
+                selected[neighbor] = true;
+            }
+        }
+    }
+    selected
+}
+
 /// Keep only the newest [`HOOK_MAX_SEGMENTS`] turns of one hook run.
 fn cap_hook_segments(segments: &mut Vec<(usize, SourceRole, String)>) {
     if segments.len() > HOOK_MAX_SEGMENTS {
@@ -1377,6 +1425,53 @@ struct LlmExtractStats {
     fallbacks: usize,
 }
 
+#[derive(Debug, Clone)]
+struct ExtractContextPart {
+    text: String,
+    /// A user correction or its adjacent assistant context. These parts are
+    /// retained before older ordinary user turns when the prompt is trimmed.
+    critical: bool,
+}
+
+fn render_extract_context(parts: &[ExtractContextPart], max_bytes: usize) -> String {
+    let join = |included: &[bool]| {
+        included
+            .iter()
+            .zip(parts)
+            .filter_map(|(included, part)| included.then_some(part.text.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+
+    let mut included = vec![true; parts.len()];
+    let mut context = join(&included);
+    if context.len() <= max_bytes {
+        return context;
+    }
+
+    // Keep every correction window, then as much of the newest tail as fits.
+    // Removing ordinary parts in transcript order is equivalent to dropping
+    // the oldest non-critical turns first.
+    for (index, part) in parts.iter().enumerate() {
+        if part.critical {
+            continue;
+        }
+        included[index] = false;
+        context = join(&included);
+        if context.len() <= max_bytes {
+            return format!("…{context}");
+        }
+    }
+
+    // Even the critical windows alone exceed the budget. This can happen with
+    // one enormous turn; fall back to a character-boundary-safe tail.
+    let mut start = context.len().saturating_sub(max_bytes);
+    while start < context.len() && !context.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &context[start..])
+}
+
 /// Extract the transcript with the optional LLM tried once per run.
 ///
 /// The per-segment loop is the trust boundary: every segment is still run
@@ -1408,11 +1503,12 @@ async fn extract_segments(
     };
     let mut stats = LlmExtractStats::default();
     let mut rule_memories = Vec::new();
-    let mut context = String::new();
+    let mut context_parts = Vec::new();
     let mut eligible_turns = 0usize;
     let mut untrusted_provenance = false;
+    let correction_context = correction_adjacent_agent_segments(segments);
 
-    for (_, role, segment_text) in segments {
+    for (index, (_, role, segment_text)) in segments.iter().enumerate() {
         let guarded = Extractor::extract_guarded(segment_text, *role);
         outcome.coverage.input_lines += guarded.outcome.coverage.input_lines;
         outcome.coverage.empty_lines += guarded.outcome.coverage.empty_lines;
@@ -1420,29 +1516,35 @@ async fn extract_segments(
         outcome.coverage.no_signal_lines += guarded.outcome.coverage.no_signal_lines;
         rule_memories.extend(guarded.outcome.memories);
 
-        // `rejection` is already `Some` for sensitive content and for
-        // agent-authored text; neither may be sent to an external model.
-        if guarded.rejection.is_none() {
-            if !context.is_empty() {
-                context.push_str("\n\n");
-            }
+        // Agent prose is normally refused as memory evidence. The one
+        // exception is a bounded context window beside a user correction:
+        // that turn is labeled as non-evidence so the model can understand
+        // what was corrected without letting assistant text become a memory.
+        let include_as_agent_context = *role == SourceRole::Agent && correction_context[index];
+        if guarded.rejection.is_none() || include_as_agent_context {
+            let mut part = String::new();
             if *role == SourceRole::User {
-                context.push_str("User: ");
+                part.push_str("User: ");
+                eligible_turns += 1;
+            } else if include_as_agent_context {
+                part.push_str(
+                    "Assistant context (not evidence; included only beside a user correction): ",
+                );
             } else {
                 untrusted_provenance = true;
+                eligible_turns += 1;
             }
-            context.push_str(segment_text);
-            eligible_turns += 1;
+            part.push_str(segment_text);
+            let critical = include_as_agent_context
+                || (*role == SourceRole::User && is_correction_text(segment_text));
+            context_parts.push(ExtractContextPart {
+                text: part,
+                critical,
+            });
         }
     }
 
-    if context.len() > LLM_CONTEXT_MAX_BYTES {
-        let mut start = context.len() - LLM_CONTEXT_MAX_BYTES;
-        while start < context.len() && !context.is_char_boundary(start) {
-            start += 1;
-        }
-        context = format!("…{}", &context[start..]);
-    }
+    let context = render_extract_context(&context_parts, LLM_CONTEXT_MAX_BYTES);
 
     if let Some(llm) = llm
         && !context.is_empty()
@@ -6852,6 +6954,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_extract_hook_includes_correction_adjacent_assistant_context() {
+        let db = temp_db();
+        let transcript_path = write_temp_transcript(
+            "correction-context",
+            concat!(
+                r#"{"type":"user","message":{"content":"deploy the service"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"I will run deploy.sh next."}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":"不对，以后改用 Makefile 部署"}}"#,
+                "\n",
+            ),
+        );
+        let hook_path = write_hook_payload(&transcript_path);
+        let stub = Arc::new(StubLlmExtractor::returning(vec![stub_preference(
+            "Use the Makefile to deploy",
+        )]));
+
+        run_with_extract_llm(
+            cli(
+                db.clone(),
+                Commands::Extract {
+                    text: None,
+                    save: true,
+                    agent_id: "codex".to_string(),
+                    transcript: None,
+                    hook_input: Some(hook_path),
+                    approve: false,
+                    source: "auto".to_string(),
+                },
+            ),
+            ExtractLlmMode::Provided(stub.clone()),
+        )
+        .await
+        .unwrap();
+
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("Assistant context (not evidence"));
+        assert!(seen[0].contains("I will run deploy.sh next."));
+        assert!(seen[0].contains("以后改用 Makefile"));
+    }
+
+    #[tokio::test]
     async fn test_extract_hook_skips_claim_already_in_project_docs() {
         let db = temp_db();
         let project = std::env::temp_dir().join(format!(
@@ -7120,9 +7266,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_extract_segments_never_sends_agent_text_to_llm() {
-        // An assistant turn keeps its own Agent provenance guard even when a
-        // user turn sits in the same transcript; the model must never see it.
+    async fn test_extract_segments_never_sends_agent_text_without_a_correction() {
+        // An assistant turn keeps its Agent provenance guard when it is not
+        // adjacent to a user correction; the model must not see it.
         let segments = vec![(
             1,
             SourceRole::Agent,
@@ -7207,15 +7353,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_extract_segments_batches_user_turns_and_excludes_assistant_text() {
-        // A long Stop-hook run must cost one LLM call, and that call must
-        // contain every user turn but no assistant turn.
+    async fn test_extract_segments_truncation_keeps_correction_context() {
+        // A correction near the start of a huge run must not be dropped just
+        // because ordinary user turns after it are newer.
+        let mut segments = vec![
+            (0, SourceRole::User, "use the deploy script".to_string()),
+            (1, SourceRole::Agent, "Run deploy.sh next".to_string()),
+            (2, SourceRole::User, "不对，以后改用 Makefile".to_string()),
+        ];
+        segments.extend((3..27).map(|i| {
+            (
+                i,
+                SourceRole::User,
+                format!("turn {i} {}", "x".repeat(10_000)),
+            )
+        }));
+        let stub = StubLlmExtractor::returning(vec![stub_preference("use Makefile")]);
+
+        let (_, stats) = extract_segments(&segments, Some(&stub)).await;
+
+        assert_eq!(stats.calls, 1);
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].len() <= LLM_CONTEXT_MAX_BYTES + 8);
+        assert!(seen[0].starts_with('…'));
+        assert!(seen[0].contains("Assistant context (not evidence"));
+        assert!(seen[0].contains("以后改用 Makefile"));
+        assert!(seen[0].contains("turn 26"));
+    }
+
+    #[tokio::test]
+    async fn test_extract_segments_adds_assistant_context_beside_a_user_correction() {
+        // A correction is easier to interpret with the assistant turn it is
+        // correcting. The assistant text is labeled context-only and must not
+        // change the number of user turns reported or become memory evidence.
         let segments = vec![
             (1, SourceRole::User, "I prefer dark mode".to_string()),
             (
                 2,
                 SourceRole::Agent,
-                "Assistant says: I prefer light mode".to_string(),
+                "I'll set the theme to light mode".to_string(),
             ),
             (3, SourceRole::User, "以后一律用中文回复".to_string()),
         ];
@@ -7231,8 +7408,64 @@ mod tests {
         assert!(seen[0].contains("dark mode"));
         assert!(seen[0].contains("中文"));
         assert!(
+            seen[0].contains(
+                "Assistant context (not evidence; included only beside a user correction): I'll set the theme to light mode"
+            ),
+            "correction-adjacent assistant context was not labeled"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_extract_segments_excludes_unrelated_assistant_text() {
+        // Assistant turns are still excluded unless they sit directly beside
+        // an eligible user correction.
+        let segments = vec![
+            (1, SourceRole::User, "I prefer dark mode".to_string()),
+            (
+                2,
+                SourceRole::Agent,
+                "I'll use light mode from now on".to_string(),
+            ),
+            (
+                3,
+                SourceRole::User,
+                "also use tabs in Rust files".to_string(),
+            ),
+        ];
+        let stub = StubLlmExtractor::returning(vec![stub_preference("dark mode")]);
+
+        let (_, stats) = extract_segments(&segments, Some(&stub)).await;
+
+        assert_eq!(stats.turns, 2);
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(
             !seen[0].contains("light mode"),
-            "assistant text leaked into the LLM context"
+            "unrelated assistant text leaked into the LLM context"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_extract_segments_excludes_sensitive_assistant_context() {
+        let segments = vec![
+            (1, SourceRole::User, "use the deployment script".to_string()),
+            (
+                2,
+                SourceRole::Agent,
+                "Run it with AKIAABCDEFGHIJKLMNOP".to_string(),
+            ),
+            (3, SourceRole::User, "不对，以后改用 Makefile".to_string()),
+        ];
+        let stub = StubLlmExtractor::returning(vec![stub_preference("use Makefile")]);
+
+        let (_, _) = extract_segments(&segments, Some(&stub)).await;
+
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("以后改用 Makefile"));
+        assert!(
+            !seen[0].contains("AKIAABCDEFGHIJKLMNOP"),
+            "sensitive assistant context was sent to the LLM"
         );
     }
 

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Hook extraction now implements the B-arm correction-context behavior in the
+  production LLM path. Assistant prose immediately before or after a user
+  correction is included only as clearly labeled non-evidence context, the
+  model prompt forbids extracting from it, and prompt trimming retains
+  correction windows before older ordinary turns. Sensitive or unrelated
+  assistant text is still excluded.
+
 - Hook extraction now filters the Codex desktop
   `<external_automation_run>` envelope, including the nested
   `<external_automation_run><heartbeat>` form. Scheduler instructions no longer
