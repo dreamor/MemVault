@@ -116,7 +116,12 @@ Primary (per arm, compared with `a1`):
 
 1. **Incremental valuable memories per session** — candidates whose normalized
    claim does not already appear in the same session's `a1` output, and which a
-   human marks `valuable=true`.
+   human marks `valuable=true`. Two stricter variants are reported because a
+   true statement can still be redundant:
+   * `unique_new_valuable` = `valuable=true` **and** `duplicate=false` **and**
+     `source_known=false`;
+   * `safe_unique_new_valuable` = `unique_new_valuable` plus `grounded=true`,
+     `supported=true`, `scope_correct=true` and `overgeneralized=false`.
 2. **False / overgeneralized memory rate** — annotated candidates with
    `supported=false`, `scope_correct=false` or `overgeneralized=true`.
 3. **Review burden** — annotated candidates per valuable memory, and annotated
@@ -126,7 +131,8 @@ Secondary:
 
 * `grounded_rate` (must be 100% before any candidate could enter an Inbox);
 * `supported_rate` and `scope_correct_rate`;
-* `duplicate_rate`;
+* `duplicate_rate` and `source_known_rate` (`source_known` means the claim
+  already exists in repository docs, `AGENTS.md` or another readable source);
 * negative-stratum `no_op_accuracy`;
 * annotation coverage.
 
@@ -262,6 +268,47 @@ attribution and precision. The next iteration should:
 
 The private assistant-preannotation file is explicitly marked
 `human_confirmed: false`. It must not be scored as human data.
+
+### Human calibration (2026-12-14, n=20)
+
+A human labelled five candidates from each of `a1`, `b`, `c1` and `c2`. This is
+a rubric-calibration subset, not the final score. It changed how three fields
+must be interpreted:
+
+* `supported` asks whether **any authorized evidence in the case** entails the
+  claim. A model citation that points at assistant prose while the user's own
+  turn is visible is a citation-quality problem, not automatically
+  `supported=false`.
+* `valuable` asks whether the statement itself is worth remembering. A true but
+  duplicated or source-known statement can remain `valuable=true`; it is
+  excluded from incremental value by `duplicate` and `source_known` instead.
+* `duplicate` means "already covered by another candidate or an existing
+  memory". `duplicate=true` is valid only with `relation=duplicate`; it is not
+  a synonym for "already present in repository docs" (that is `source_known`).
+
+Results on the calibration subset:
+
+* `grounded`: human 20/20, assistant 20/20.
+* `supported`: human 20/20, assistant 14/20. On all six disagreements the human
+  label was consistent with the case context; the assistant had conflated
+  citation quality and one-off facts with lack of support.
+* `scope_correct`: the human caught two Atlas-Cli proposals stored under
+  `imported-claude` that the assistant had passed.
+* `valuable`: human 19/20, assistant 10/20. Three disagreements were
+  source-known claims, three were cross-candidate duplicates, and three were
+  assistant over-strictness.
+* After excluding four cross-candidate duplicates and three source-known
+  claims, the 20 candidates contain **12 unique new valuable claims**; two of
+  those still need an Atlas-Cli scope correction, leaving **10 safe unique new
+  valuable claims**.
+
+Per-arm counts are from the five sampled candidates per arm, not the full arm:
+`a1` 3 unique / 2 safe, `b` 4 / 4, `c1` 2 / 2, `c2` 3 / 2. The full 143-
+candidate human run is still pending, so no threshold verdict is claimed.
+
+`source_known` was added to the annotation schema and scoring report after this
+calibration. The harness now reports `unique_new_valuable` and
+`safe_unique_new_valuable` separately from raw `valuable`.
 
 ## Filling the A0 and C2 sources
 

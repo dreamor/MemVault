@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Added `source_known` to the offline memory-review annotation schema and split
+  raw `valuable` from incremental value: the scoring report now distinguishes
+  `unique_new_valuable` (`valuable=true`, not a cross-candidate duplicate and
+  not already present in a readable source) and `safe_unique_new_valuable`
+  (also grounded, supported, correctly scoped and not overgeneralized), plus
+  review burden per unique new claim. A 20-candidate human calibration run
+  (five per arm, not the final score) fixed three rubric ambiguities: `supported`
+  refers to any authorized evidence in the case rather than to the model's
+  chosen quote; `valuable` rates the statement itself; and `duplicate` means
+  already covered by another candidate or an existing memory, never "already
+  in the docs". That subset yields 12 unique new valuable claims and 10 safe
+  ones; the full 143-candidate human run is still pending.
+
 - Added `reground` to the offline memory-review harness
   (`docs/experiments/memory_review_increment.py`). It rechecks each candidate's
   evidence quotes against the original sanitized session turns, retargets a

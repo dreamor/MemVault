@@ -1242,10 +1242,26 @@ ANNOTATION_FIELDS = (
     "scope_correct",
     "overgeneralized",
     "duplicate",
+    "source_known",
     "relation",
     "review_seconds",
     "notes",
 )
+
+
+def _annotation_is_duplicate(
+    candidate: dict[str, Any], annotation: dict[str, Any]
+) -> bool:
+    """Return whether the annotation marks the claim as already covered.
+
+    ``duplicate`` is the human decision. The candidate's relation type is a
+    fallback for annotations produced before the field was added.
+    """
+
+    if bool(annotation.get("duplicate")):
+        return True
+    relation = candidate.get("relation_to_existing") or {}
+    return str(relation.get("type") or "") == "duplicate"
 
 
 def _is_annotated(annotation: dict[str, Any]) -> bool:
@@ -1285,10 +1301,24 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
         scope_correct = sum(1 for _, a in annotated if bool(a.get("scope_correct")))
         overgeneralized = sum(1 for _, a in annotated if bool(a.get("overgeneralized")))
         duplicate = sum(
-            1
+            1 for candidate, a in annotated if _annotation_is_duplicate(candidate, a)
+        )
+        source_known = sum(1 for _, a in annotated if bool(a.get("source_known")))
+        unique_new_rows = [
+            (candidate, a)
             for candidate, a in annotated
-            if bool(a.get("duplicate"))
-            or (candidate.get("relation_to_existing") or {}).get("type") == "duplicate"
+            if bool(a.get("valuable"))
+            and not _annotation_is_duplicate(candidate, a)
+            and not bool(a.get("source_known"))
+        ]
+        unique_new_valuable = len(unique_new_rows)
+        safe_unique_new_valuable = sum(
+            1
+            for _, a in unique_new_rows
+            if bool(a.get("grounded"))
+            and bool(a.get("supported"))
+            and bool(a.get("scope_correct"))
+            and not bool(a.get("overgeneralized"))
         )
         review_seconds = sum(float(a.get("review_seconds", 0) or 0) for _, a in annotated)
 
@@ -1303,8 +1333,22 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             "scope_correct_rate": _rate(scope_correct, len(annotated)),
             "overgeneralization_rate": _rate(overgeneralized, len(annotated)),
             "duplicate_rate": _rate(duplicate, len(annotated)),
+            "source_known_count": source_known,
+            "source_known_rate": _rate(source_known, len(annotated)),
+            "unique_new_valuable_count": unique_new_valuable,
+            "unique_new_valuable_precision": _rate(unique_new_valuable, len(annotated)),
+            "safe_unique_new_valuable_count": safe_unique_new_valuable,
+            "safe_unique_new_valuable_rate": _rate(
+                safe_unique_new_valuable, len(annotated)
+            ),
             "review_burden_candidates_per_valuable": _rate(len(annotated), valuable),
             "review_seconds_per_valuable": _rate(review_seconds, valuable),
+            "review_burden_candidates_per_unique_new_valuable": _rate(
+                len(annotated), unique_new_valuable
+            ),
+            "review_seconds_per_unique_new_valuable": _rate(
+                review_seconds, unique_new_valuable
+            ),
             "valuable_per_session": _rate(valuable, session_count),
             "model_run_count": len(arm_runs),
             "error_run_count": error_run_count,
@@ -1347,11 +1391,41 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             if annotation is not None and _is_annotated(annotation):
                 new_annotated.append((candidate, annotation))
         new_valuable = sum(1 for _, a in new_annotated if bool(a.get("valuable")))
+        new_unique_rows = [
+            (candidate, a)
+            for candidate, a in new_annotated
+            if bool(a.get("valuable"))
+            and not _annotation_is_duplicate(candidate, a)
+            and not bool(a.get("source_known"))
+        ]
+        new_unique_valuable = len(new_unique_rows)
+        new_safe_unique_valuable = sum(
+            1
+            for _, a in new_unique_rows
+            if bool(a.get("grounded"))
+            and bool(a.get("supported"))
+            and bool(a.get("scope_correct"))
+            and not bool(a.get("overgeneralized"))
+        )
         incremental[arm] = {
             "new_vs_a1_candidate_count": len(new_annotated),
             "new_vs_a1_valuable_count": new_valuable,
             "new_vs_a1_valuable_per_session": _rate(new_valuable, session_count),
             "new_vs_a1_valuable_precision": _rate(new_valuable, len(new_annotated)),
+            "new_vs_a1_unique_valuable_count": new_unique_valuable,
+            "new_vs_a1_unique_valuable_per_session": _rate(
+                new_unique_valuable, session_count
+            ),
+            "new_vs_a1_unique_valuable_precision": _rate(
+                new_unique_valuable, len(new_annotated)
+            ),
+            "new_vs_a1_safe_unique_valuable_count": new_safe_unique_valuable,
+            "new_vs_a1_safe_unique_valuable_per_session": _rate(
+                new_safe_unique_valuable, session_count
+            ),
+            "new_vs_a1_safe_unique_valuable_precision": _rate(
+                new_safe_unique_valuable, len(new_annotated)
+            ),
         }
 
     # Negative controls should produce no candidate at all. This is a coarse
@@ -1418,6 +1492,7 @@ def annotation_template(data: dict[str, Any], blind: bool = False) -> list[dict[
             "scope_correct": None,
             "overgeneralized": None,
             "duplicate": None,
+            "source_known": None,
             "relation": None,
             "review_seconds": None,
             "notes": "",
