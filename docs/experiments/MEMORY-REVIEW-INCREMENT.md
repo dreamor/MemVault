@@ -136,6 +136,13 @@ Secondary:
 * negative-stratum `no_op_accuracy`;
 * annotation coverage.
 
+Rates are computed over the rows where a human actually answered that field,
+not over every touched row. An annotator may stop after `valuable=false` or
+`duplicate=true`, and an unanswered `grounded`/`supported`/`scope_correct` must
+not be scored as a failure. The report therefore carries an `answered_counts`
+block per arm; read a rate next to its denominator, especially on small arms
+where one row moves the rate by 10 points.
+
 The harness reports these separately; it does not turn them into a composite
 score. `a0` is reported beside the arms but is not used as the incremental
 denominator, because it may come from a different extractor.

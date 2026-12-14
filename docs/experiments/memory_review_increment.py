@@ -1271,6 +1271,28 @@ def _is_annotated(annotation: dict[str, Any]) -> bool:
     )
 
 
+EVIDENCE_FIELDS = ("grounded", "supported", "scope_correct", "overgeneralized")
+
+
+def _answered(rows: list[tuple[dict[str, Any], dict[str, Any]]], field: str) -> list:
+    """Rows where a human actually answered ``field``.
+
+    Raters may stop early once a claim is clearly not valuable or already
+    covered; an unanswered field must not be counted as a failure.
+    """
+
+    return [(candidate, a) for candidate, a in rows if a.get(field) is not None]
+
+
+def _answered_rate(
+    rows: list[tuple[dict[str, Any], dict[str, Any]]],
+    field: str,
+    predicate: Callable[[Any], bool] = bool,
+) -> float | None:
+    answered = _answered(rows, field)
+    return _rate(sum(1 for _, a in answered if predicate(a.get(field))), len(answered))
+
+
 def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]]) -> dict[str, Any]:
     candidates = data.get("candidates") or []
     run = data.get("run") or {}
@@ -1295,15 +1317,19 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             if annotation is not None and _is_annotated(annotation):
                 annotated.append((candidate, annotation))
 
-        valuable = sum(1 for _, a in annotated if bool(a.get("valuable")))
-        grounded = sum(1 for _, a in annotated if bool(a.get("grounded")))
-        supported = sum(1 for _, a in annotated if bool(a.get("supported")))
-        scope_correct = sum(1 for _, a in annotated if bool(a.get("scope_correct")))
-        overgeneralized = sum(1 for _, a in annotated if bool(a.get("overgeneralized")))
+        valuable_rows = _answered(annotated, "valuable")
+        valuable = sum(1 for _, a in valuable_rows if bool(a.get("valuable")))
+        duplicate_rows = [
+            (candidate, a)
+            for candidate, a in annotated
+            if a.get("duplicate") is not None
+            or (candidate.get("relation_to_existing") or {}).get("type") == "duplicate"
+        ]
         duplicate = sum(
             1 for candidate, a in annotated if _annotation_is_duplicate(candidate, a)
         )
-        source_known = sum(1 for _, a in annotated if bool(a.get("source_known")))
+        source_known_rows = _answered(annotated, "source_known")
+        source_known = sum(1 for _, a in source_known_rows if bool(a.get("source_known")))
         unique_new_rows = [
             (candidate, a)
             for candidate, a in annotated
@@ -1327,19 +1353,25 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             "annotated_count": len(annotated),
             "annotation_coverage": _rate(len(annotated), len(arm_candidates)),
             "valuable_count": valuable,
-            "valuable_precision": _rate(valuable, len(annotated)),
-            "grounded_rate": _rate(grounded, len(annotated)),
-            "supported_rate": _rate(supported, len(annotated)),
-            "scope_correct_rate": _rate(scope_correct, len(annotated)),
-            "overgeneralization_rate": _rate(overgeneralized, len(annotated)),
-            "duplicate_rate": _rate(duplicate, len(annotated)),
+            "valuable_precision": _rate(valuable, len(valuable_rows)),
+            "answered_counts": {
+                "valuable": len(valuable_rows),
+                "duplicate": len(duplicate_rows),
+                "source_known": len(source_known_rows),
+                **{field: len(_answered(annotated, field)) for field in EVIDENCE_FIELDS},
+            },
+            "grounded_rate": _answered_rate(annotated, "grounded"),
+            "supported_rate": _answered_rate(annotated, "supported"),
+            "scope_correct_rate": _answered_rate(annotated, "scope_correct"),
+            "overgeneralization_rate": _answered_rate(annotated, "overgeneralized"),
+            "duplicate_rate": _rate(duplicate, len(duplicate_rows)),
             "source_known_count": source_known,
-            "source_known_rate": _rate(source_known, len(annotated)),
+            "source_known_rate": _rate(source_known, len(source_known_rows)),
             "unique_new_valuable_count": unique_new_valuable,
-            "unique_new_valuable_precision": _rate(unique_new_valuable, len(annotated)),
+            "unique_new_valuable_precision": _rate(unique_new_valuable, len(valuable_rows)),
             "safe_unique_new_valuable_count": safe_unique_new_valuable,
             "safe_unique_new_valuable_rate": _rate(
-                safe_unique_new_valuable, len(annotated)
+                safe_unique_new_valuable, len(valuable_rows)
             ),
             "review_burden_candidates_per_valuable": _rate(len(annotated), valuable),
             "review_seconds_per_valuable": _rate(review_seconds, valuable),
@@ -1391,6 +1423,7 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             if annotation is not None and _is_annotated(annotation):
                 new_annotated.append((candidate, annotation))
         new_valuable = sum(1 for _, a in new_annotated if bool(a.get("valuable")))
+        new_valuable_rows = _answered(new_annotated, "valuable")
         new_unique_rows = [
             (candidate, a)
             for candidate, a in new_annotated
@@ -1411,20 +1444,20 @@ def score_candidates(data: dict[str, Any], annotations: dict[str, dict[str, Any]
             "new_vs_a1_candidate_count": len(new_annotated),
             "new_vs_a1_valuable_count": new_valuable,
             "new_vs_a1_valuable_per_session": _rate(new_valuable, session_count),
-            "new_vs_a1_valuable_precision": _rate(new_valuable, len(new_annotated)),
+            "new_vs_a1_valuable_precision": _rate(new_valuable, len(new_valuable_rows)),
             "new_vs_a1_unique_valuable_count": new_unique_valuable,
             "new_vs_a1_unique_valuable_per_session": _rate(
                 new_unique_valuable, session_count
             ),
             "new_vs_a1_unique_valuable_precision": _rate(
-                new_unique_valuable, len(new_annotated)
+                new_unique_valuable, len(new_valuable_rows)
             ),
             "new_vs_a1_safe_unique_valuable_count": new_safe_unique_valuable,
             "new_vs_a1_safe_unique_valuable_per_session": _rate(
                 new_safe_unique_valuable, session_count
             ),
             "new_vs_a1_safe_unique_valuable_precision": _rate(
-                new_safe_unique_valuable, len(new_annotated)
+                new_safe_unique_valuable, len(new_valuable_rows)
             ),
         }
 
