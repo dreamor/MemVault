@@ -151,6 +151,50 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(candidates, [])
         self.assertEqual(errors, [])
 
+    def test_scope_project_is_repaired_when_model_echoes_import_bucket(self):
+        session = session_with(
+            [message(0, "user", "部署前先检查 migration 锁，锁被占用就停止。")],
+            project="sample-project",
+            namespace="imported-bucket",
+            project_hint="sample-project",
+            import_label="imported-bucket",
+        )
+        visible = mri.build_context_bundle(session, "a1").turns
+        parsed = parsed_with_one_memory(
+            scope={
+                "namespace": "imported-bucket",
+                "project": "imported-bucket",
+                "environment": "local",
+            }
+        )
+
+        candidates, errors = mri.normalize_candidates(session, "a1", parsed, visible)
+        self.assertEqual(errors, [])
+        self.assertEqual(candidates[0]["scope"]["project"], "sample-project")
+        self.assertEqual(candidates[0]["scope"]["namespace"], "imported-bucket")
+        self.assertTrue(candidates[0]["scope_repaired"])
+
+    def test_explicit_narrow_project_is_not_repaired(self):
+        session = session_with(
+            [message(0, "user", "部署前先检查 migration 锁，锁被占用就停止。")],
+            project="sample-project",
+            namespace="imported-bucket",
+            project_hint="sample-project",
+            import_label="imported-bucket",
+        )
+        visible = mri.build_context_bundle(session, "a1").turns
+        parsed = parsed_with_one_memory(
+            scope={
+                "namespace": "imported-bucket",
+                "project": "narrow-component",
+                "environment": "local",
+            }
+        )
+
+        candidates, _ = mri.normalize_candidates(session, "a1", parsed, visible)
+        self.assertEqual(candidates[0]["scope"]["project"], "narrow-component")
+        self.assertFalse(candidates[0]["scope_repaired"])
+
 
 class ParsingTests(unittest.TestCase):
     def test_parse_json_object_accepts_markdown_fence(self):

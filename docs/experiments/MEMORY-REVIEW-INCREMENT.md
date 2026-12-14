@@ -1,8 +1,11 @@
 # Memory Review Increment Experiment
 
-Status: **offline harness plus a completed 30-session engineering pilot; no
-human-scored result yet.** This is an offline experiment, not a production
-extraction path.
+Status: **offline harness plus a completed 30-session human pilot (2026-12-14).
+The pilot selected the cheaper B direction — improve correction-adjacent context
+in the existing extractor — and rejected a separate review stage. The arm is not
+production-ready: its safety gates failed on a scope bug that is now fixed, so a
+targeted retest is still required.** This is an offline experiment, not a
+production extraction path.
 
 ## Question
 
@@ -296,23 +299,83 @@ Results on the calibration subset:
 * `supported`: human 20/20, assistant 14/20. On all six disagreements the human
   label was consistent with the case context; the assistant had conflated
   citation quality and one-off facts with lack of support.
-* `scope_correct`: the human caught two Atlas-Cli proposals stored under
-  `imported-claude` that the assistant had passed.
+* `scope_correct`: the human caught two proposals stamped with an import
+  bucket name instead of the real project that the assistant had passed.
 * `valuable`: human 19/20, assistant 10/20. Three disagreements were
   source-known claims, three were cross-candidate duplicates, and three were
   assistant over-strictness.
 * After excluding four cross-candidate duplicates and three source-known
   claims, the 20 candidates contain **12 unique new valuable claims**; two of
-  those still need an Atlas-Cli scope correction, leaving **10 safe unique new
-  valuable claims**.
+  those still need a scope correction, leaving **10 safe unique new valuable
+  claims**.
 
 Per-arm counts are from the five sampled candidates per arm, not the full arm:
-`a1` 3 unique / 2 safe, `b` 4 / 4, `c1` 2 / 2, `c2` 3 / 2. The full 143-
-candidate human run is still pending, so no threshold verdict is claimed.
+`a1` 3 unique / 2 safe, `b` 4 / 4, `c1` 2 / 2, `c2` 3 / 2. This calibration
+was not the final score; the full pilot is reported below.
 
 `source_known` was added to the annotation schema and scoring report after this
 calibration. The harness now reports `unique_new_valuable` and
 `safe_unique_new_valuable` separately from raw `valuable`.
+
+### Full human pilot (2026-12-14)
+
+The 30-session pilot was labelled after the gate was frozen. The human run
+covered all candidates in `a1`, `c1` and `c2`, 14/17 in `b`, and 22/74 in
+`a0`; `a0` is a recall reference and does not participate in the gate. Three
+`b` rows remained unlabelled, and seven of its `source_known` fields were left
+blank. The `strict .. loose` ranges below reflect that uncertainty: strict
+counts only explicit `source_known=false`, while loose treats an unanswered
+field as false.
+
+| Arm | Labelled / candidates | Unique new valuable | Safe unique new valuable |
+|-----|----------------------:|--------------------:|-------------------------:|
+| `a1` user prose | 18 / 18 | 3 .. 8 | 2 .. 6 |
+| `b` + corrections | 14 / 17 | 6 .. 8 | 6 .. 8 |
+| `c1` + tool evidence | 15 / 15 | 2 .. 2 | 2 .. 2 |
+| `c2` + existing memories | 19 / 19 | 3 .. 10 | 2 .. 8 |
+
+Evidence rates, computed over answered rows:
+
+| Arm | Grounded | Supported | Scope correct | Overgeneralized |
+|-----|---------:|----------:|--------------:|----------------:|
+| `a1` | 1.00 | 1.00 | 0.88 | 0.12 |
+| `b` | 1.00 | 1.00 | 0.90 | 0.10 |
+| `c1` | 1.00 | 1.00 | 1.00 | 0.00 |
+| `c2` | 1.00 | 1.00 | 0.94 | 0.12 |
+
+The frozen safety gate required scope ≥0.95 and overgeneralization ≤0.05.
+`b` failed both. It did clear the incremental-count gate (6–8 safe claims vs a
+minimum of 3), but its precision (0.43–0.57 against a 0.50 minimum) and review
+burden (1.75–2.33 candidates per safe claim against a 2.0 maximum) sit on
+opposite sides of their thresholds once the unresolved `source_known` fields are
+taken into account. `c1` and `c2` found only 2 safe claims each under the strict
+count and did not beat `b`.
+
+**Decision:** do not add a separate review phase. Improve correction-adjacent
+context in the existing extractor instead. The project continues to store
+memories, with reusable procedures remaining a `procedure` memory type rather
+than a skill library.
+
+#### Scope root cause and fix
+
+All four scope failures had the same cause: the model echoed the import bucket
+as `scope.project`. The session had no independent project hint, so the harness
+accepted the bucket name as the project scope. This was a scope-stamping bug,
+not a model failure to understand the evidence.
+
+The importer now records `import_label` separately, derives `project_hint` from
+the rollout's `cwd` records and `<cwd>` / `<root>` context, and sets `project`
+to that hint rather than the import label. Candidate normalization also repairs
+a project that is empty or exactly equal to the namespace/import label. A
+read-only replay of the four failing candidates after the fix stamped all four
+with the real project name and marked them `scope_repaired=true`.
+
+This replay verifies the mechanism, not the final score. A targeted retest is
+still required on the three unlabelled `b` rows plus fresh sessions before the
+scope and overgeneralization gates can be considered passed. Two separate
+follow-ups remain: exclude heartbeat/automation text at extraction time (one
+automation sample still leaked through) and run `source_known` / `duplicate`
+prechecks before an Inbox candidate is shown to a person.
 
 ## Filling the A0 and C2 sources
 
@@ -423,7 +486,7 @@ python3 docs/experiments/memory_review_session_prep.py import-claude \
   --sessions ~/.claude/projects \
   --out ~/.memvault/experiments/memory-review/claude-sessions.jsonl \
   --index-out ~/.memvault/experiments/memory-review/claude-index.jsonl \
-  --label imported-claude --environment local
+  --label imported-bucket --environment local
 
 # Combine, review the private index, then curate with a labels map.
 cat ~/.memvault/experiments/memory-review/codex-sessions.jsonl \
