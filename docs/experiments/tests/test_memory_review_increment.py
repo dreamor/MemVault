@@ -335,6 +335,7 @@ class ScoringTests(unittest.TestCase):
             "scope_correct": True,
             "overgeneralized": False,
             "duplicate": False,
+            "source_known": False,
             "review_seconds": 10,
         }
         row.update(overrides)
@@ -364,7 +365,7 @@ class ScoringTests(unittest.TestCase):
             "c1": self.annotation(review_seconds=10),
             "c2": self.annotation(valuable=False, review_seconds=30),
             "c3": self.annotation(valuable=False, duplicate=True, review_seconds=15),
-            "c4": self.annotation(review_seconds=20),
+            "c4": self.annotation(source_known=True, review_seconds=20),
             "c5": self.annotation(valuable=False, grounded=False, supported=False, review_seconds=40),
         }
 
@@ -379,6 +380,9 @@ class ScoringTests(unittest.TestCase):
         b = report["summary"]["b"]
         self.assertEqual(b["candidate_count"], 3)
         self.assertAlmostEqual(b["duplicate_rate"], 1 / 3)
+        self.assertEqual(b["source_known_count"], 1)
+        self.assertEqual(b["unique_new_valuable_count"], 0)
+        self.assertEqual(b["safe_unique_new_valuable_count"], 0)
         self.assertEqual(b["model_run_count"], 2)
         self.assertEqual(b["error_run_count"], 1)
         self.assertEqual(b["error_rate"], 0.5)
@@ -388,9 +392,47 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(incremental["new_vs_a1_candidate_count"], 2)
         self.assertEqual(incremental["new_vs_a1_valuable_count"], 1)
         self.assertEqual(incremental["new_vs_a1_valuable_precision"], 0.5)
+        self.assertEqual(incremental["new_vs_a1_unique_valuable_count"], 0)
+        self.assertEqual(incremental["new_vs_a1_safe_unique_valuable_count"], 0)
 
         self.assertEqual(report["negative_controls"]["a1"]["no_op_accuracy"], 1.0)
         self.assertEqual(report["negative_controls"]["b"]["no_op_accuracy"], 0.0)
+
+    def test_unique_new_value_excludes_duplicates_and_source_known(self):
+        data = {
+            "run": {"session_count": 1},
+            "sessions": [{"session_id": "s1", "stratum": "correction"}],
+            "candidates": [
+                self.candidate("a1", "a1", "s1", "claim A"),
+                self.candidate("b1", "b", "s1", "claim B"),
+                self.candidate("b2", "b", "s1", "claim C"),
+                self.candidate("b3", "b", "s1", "claim D"),
+                self.candidate("b4", "b", "s1", "claim E"),
+            ],
+        }
+        annotations = {
+            "a1": self.annotation(review_seconds=10),
+            "b1": self.annotation(review_seconds=10),
+            "b2": self.annotation(source_known=True, review_seconds=10),
+            "b3": self.annotation(duplicate=True, review_seconds=10),
+            "b4": self.annotation(supported=False, review_seconds=10),
+        }
+
+        report = mri.score_candidates(data, annotations)
+        b = report["summary"]["b"]
+        self.assertEqual(b["annotated_count"], 4)
+        self.assertEqual(b["valuable_count"], 4)
+        self.assertEqual(b["duplicate_rate"], 0.25)
+        self.assertEqual(b["source_known_count"], 1)
+        self.assertEqual(b["unique_new_valuable_count"], 2)
+        self.assertEqual(b["safe_unique_new_valuable_count"], 1)
+        self.assertEqual(b["review_burden_candidates_per_unique_new_valuable"], 2.0)
+        self.assertEqual(b["review_seconds_per_unique_new_valuable"], 20.0)
+
+        incremental = report["incremental"]["b"]
+        self.assertEqual(incremental["new_vs_a1_candidate_count"], 4)
+        self.assertEqual(incremental["new_vs_a1_unique_valuable_count"], 2)
+        self.assertEqual(incremental["new_vs_a1_safe_unique_valuable_count"], 1)
 
     def test_empty_template_rows_are_not_counted_as_annotations(self):
         data = {
