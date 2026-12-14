@@ -195,11 +195,20 @@ def _eligible_chunks(
         if is_user_statement and text.lstrip().startswith(_NON_USER_EVIDENCE_PREFIXES):
             continue
 
-        flags: list[str] = []
-        lowered = text.lower()
-        if any(marker in lowered for marker in _AUTOMATION_MARKERS):
-            flags.append("possible_automation_instruction")
+        turn_flags = [
+            "possible_automation_instruction"
+            for marker in _AUTOMATION_MARKERS
+            if marker in text.lower()
+        ]
         for chunk in _chunks(text, max_quote_chars):
+            chunk_flags = [
+                "possible_automation_instruction"
+                for marker in _AUTOMATION_MARKERS
+                if marker in chunk.lower()
+            ]
+            # A tool result such as a heartbeat payload is one instruction
+            # block even when the selected snippet does not repeat the marker.
+            flags = list(turn_flags) if is_tool_result else chunk_flags
             yield seq, role, kind, chunk, flags
 
 

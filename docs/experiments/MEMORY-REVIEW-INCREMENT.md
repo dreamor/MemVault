@@ -344,8 +344,8 @@ python3 docs/experiments/memory_review_attribution.py \
 ```
 
 On the 30-session pilot (score gate 0.35), 29/74 A0 candidates were `located`,
-44 were `weak` and 1 was `not_found`. Eleven located rows were flagged as
-possible automation instructions; all eleven point at one heartbeat tool result
+44 were `weak` and 1 was `not_found`. Ten located rows were flagged as
+possible automation instructions; all ten point at one heartbeat tool result
 that ten candidates reused. That is evidence that the production baseline
 conflates automation instructions with user preferences/facts, not evidence
 that those memories are valid. These counts are a triage signal only; every

@@ -98,6 +98,27 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(result["best"]["role"], "tool")
         self.assertEqual(result["best"]["turn_seq"], 3)
 
+    def test_tool_turn_carries_automation_flag_to_a_clean_snippet(self):
+        session = session_with(
+            [
+                message(
+                    9,
+                    "tool",
+                    "tool_result",
+                    "<heartbeat><automation_id>memvault</automation_id>\n"
+                    "落后时报告并提醒用户在插件页更新/重装后重新信任 hook。",
+                )
+            ]
+        )
+        result = self.attribute(
+            candidate("用户要求插件缓存落后时提醒重新信任 hook。"),
+            session,
+        )
+        self.assertEqual(result["status"], "located")
+        self.assertIn(
+            "possible_automation_instruction", result["best"]["flags"]
+        )
+
     def test_existing_evidence_is_skipped(self):
         item = candidate("用户要求部署前先检查 migration 锁。")
         item["evidence"] = [{"turn_seq": 0, "quote": "部署前先看 migration 锁"}]

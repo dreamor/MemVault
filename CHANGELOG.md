@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   results from the same sanitized session, excludes user-role host instructions,
   flags heartbeat/automation snippets, and reports `located`/`weak`/`not_found`
   without setting `supported` or `scope_correct`. On the 30-session pilot, 29/74
-  candidates were located at a 0.35 gate and 11 located rows were flagged as
+  candidates were located at a 0.35 gate and 10 located rows were flagged as
   possible automation instructions, all from one reused heartbeat result.
 
 - Offline memory-review increment harness (`docs/experiments/memory_review_increment.py`)
