@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Memory-review scoring now computes grounded/supported/scope/overgeneralization
+  rates over the rows where that field was answered, and reports an
+  `answered_counts` block per arm. Annotators may stop once a candidate is
+  clearly not valuable or already covered; a skipped evidence field is no longer
+  counted as a failure, which had deflated rates on partially annotated arms.
+
 - Added `source_known` to the offline memory-review annotation schema and split
   raw `valuable` from incremental value: the scoring report now distinguishes
   `unique_new_valuable` (`valuable=true`, not a cross-candidate duplicate and

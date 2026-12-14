@@ -434,6 +434,40 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(incremental["new_vs_a1_unique_valuable_count"], 2)
         self.assertEqual(incremental["new_vs_a1_safe_unique_valuable_count"], 1)
 
+    def test_early_exit_annotations_use_per_field_denominators(self):
+        data = {
+            "run": {"session_count": 1},
+            "sessions": [{"session_id": "s1", "stratum": "correction"}],
+            "candidates": [
+                self.candidate("a1", "a1", "s1", "claim A"),
+                self.candidate("b1", "b", "s1", "claim B"),
+                self.candidate("b2", "b", "s1", "claim C"),
+                self.candidate("b3", "b", "s1", "claim D"),
+            ],
+        }
+        annotations = {
+            # Early exit: not valuable, so the rater skipped the rest.
+            "a1": {"candidate_id": "a1", "valuable": False, "notes": ""},
+            "b1": self.annotation(grounded=True, review_seconds=10),
+            "b2": self.annotation(grounded=False, supported=False, review_seconds=10),
+            "b3": {"candidate_id": "b3", "valuable": False, "notes": ""},
+        }
+
+        report = mri.score_candidates(data, annotations)
+        b = report["summary"]["b"]
+        self.assertEqual(b["annotated_count"], 3)
+        self.assertEqual(b["answered_counts"]["valuable"], 3)
+        self.assertEqual(b["answered_counts"]["grounded"], 2)
+        self.assertAlmostEqual(b["grounded_rate"], 0.5)
+        self.assertEqual(b["unique_new_valuable_count"], 2)
+        # Unanswered evidence fields must not be counted as failures.
+        self.assertEqual(b["grounded_rate"], 0.5)
+
+        a1 = report["summary"]["a1"]
+        self.assertEqual(a1["answered_counts"]["grounded"], 0)
+        self.assertIsNone(a1["grounded_rate"])
+        self.assertEqual(a1["valuable_precision"], 0.0)
+
     def test_empty_template_rows_are_not_counted_as_annotations(self):
         data = {
             "run": {"session_count": 1},
