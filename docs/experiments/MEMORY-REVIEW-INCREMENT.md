@@ -375,10 +375,26 @@ with the real project name and marked them `scope_repaired=true`.
 
 This replay verifies the mechanism, not the final score. A targeted retest is
 still required on the three unlabelled `b` rows plus fresh sessions before the
-scope and overgeneralization gates can be considered passed. Two separate
-follow-ups remain: exclude heartbeat/automation text at extraction time (one
-automation sample still leaked through) and run `source_known` / `duplicate`
-prechecks before an Inbox candidate is shown to a person.
+scope and overgeneralization gates can be considered passed.
+
+#### Inbox precheck follow-ups
+
+Extraction now recognizes the Codex desktop
+`<external_automation_run>` envelope, including the
+`<external_automation_run><heartbeat>` form that the earlier `<heartbeat>`-only
+filter missed. Real user text appended after the closing envelope is retained;
+only the scheduler instructions are removed.
+
+Hook extraction also checks each candidate before it becomes an Inbox draft. The
+check is deliberately lexical and bounded: it reads conventional project root
+instruction files and up to 64 Markdown files under `docs/` (four directory
+levels, 256 KB per file, 4 MB total), skips symlinks and dependency/build
+directories, and requires at least 16 normalized characters plus either exact
+containment or trigram recall ≥ 0.88. A hit is skipped rather than approved, and
+the check runs only when the hook payload carries a trustworthy project `cwd`.
+Repeated claims continue to be stopped by the existing delta-write duplicate
+gate before insertion. This is a precision filter, not evidence that a memory is
+supported or appropriately scoped; the targeted pilot retest remains required.
 
 ## Filling the A0 and C2 sources
 
