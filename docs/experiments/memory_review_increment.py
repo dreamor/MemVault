@@ -557,6 +557,9 @@ def build_prompt(
         f"SESSION: {session.get('session_id')}\n"
         f"STRATUM: {session.get('stratum', 'unknown')}\n"
         f"SCOPE HINT: {json.dumps(scope, ensure_ascii=False, sort_keys=True)}\n"
+        f"SCOPE RULE: scope.project must name the actual project this session "
+        f"worked in ({session.get('project_hint') or session.get('project')}); never "
+        f"copy the import namespace ({session.get('namespace')}) into project.\n"
         f"OUTCOME HINT (lead only, not evidence): {json.dumps(outcome, ensure_ascii=False, sort_keys=True)}\n"
         f"ARM: {arm}\n\n"
         "CONTEXT\n"
@@ -728,9 +731,21 @@ def normalize_candidates(
         scope = raw.get("scope") or {}
         if not isinstance(scope, dict):
             scope = {}
+        scope_repaired = False
+        project = str(scope.get("project") or "").strip()
+        bucket_names = {
+            str(session.get("namespace") or "").strip(),
+            str(session.get("import_label") or "").strip(),
+        } - {""}
+        hint = str(session.get("project_hint") or "").strip()
+        if hint and (not project or project in bucket_names):
+            # The model echoed the import bucket as if it were a project.
+            # Stamp the session's real project instead.
+            project = hint
+            scope_repaired = True
         scope = {
             "namespace": scope.get("namespace") or session.get("namespace"),
-            "project": scope.get("project") or session.get("project"),
+            "project": project or session.get("project"),
             "environment": scope.get("environment") or session.get("environment"),
         }
         scope_key = json.dumps(scope, ensure_ascii=False, sort_keys=True)
@@ -754,6 +769,7 @@ def normalize_candidates(
                 "priority": str(raw.get("priority", "REFERENCE")),
                 "tags": raw.get("tags") if isinstance(raw.get("tags"), list) else [],
                 "scope": scope,
+                "scope_repaired": scope_repaired,
                 "evidence": evidence,
                 "relation_to_existing": {"type": relation_type, "target_id": relation_target},
                 "confidence": confidence,

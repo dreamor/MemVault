@@ -23,7 +23,7 @@ import json
 import re
 import sys
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -200,6 +200,7 @@ def _finalize_session(
     *,
     source: str,
     malformed: int,
+    scope_paths: Iterable[str] = (),
     scope_path_count: int = 1,
 ) -> dict[str, Any]:
     deduped: list[dict[str, Any]] = []
@@ -247,6 +248,7 @@ def _finalize_session(
         "source": source,
         "source_malformed_lines": malformed,
         "scope_path_count": max(1, scope_path_count),
+        "project_hint": derive_project_hint(deduped, scope_paths),
     }
 
 
@@ -339,6 +341,7 @@ def read_codex_rollout(path: Path) -> dict[str, Any]:
         messages,
         source="codex-rollout",
         malformed=malformed,
+        scope_paths=scope_paths,
         scope_path_count=len(scope_paths) or 1,
     )
 
@@ -462,6 +465,7 @@ def read_claude_rollout(path: Path) -> dict[str, Any]:
         messages,
         source="claude-code-rollout",
         malformed=malformed,
+        scope_paths=scope_paths,
         scope_path_count=len(scope_paths) or 1,
     )
 
@@ -494,6 +498,45 @@ def ensure_private_output(output: Path, allow_repo_output: bool) -> None:
         )
 
 
+_CWD_PATTERN = re.compile(r"<(?:cwd|root)>\s*([^<]+?)\s*</(?:cwd|root)>")
+
+
+def derive_project_hint(
+    messages: Sequence[dict[str, Any]], scope_paths: Iterable[str] = ()
+) -> str | None:
+    """Best-effort project name from the working directories in a session.
+
+    Import rollouts carry a coarse label; the actual
+    project only appears inside ``environment_context`` and tool payloads. A
+    candidate whose ``scope.project`` echoes the label would be stamped with a
+    bucket instead of a project, so the label must never be the only source.
+    """
+
+    counts: Counter[str] = Counter()
+
+    def add_path(raw_path: str) -> None:
+        path = raw_path.strip().rstrip("/\\")
+        if not path or "visualizations" in path:
+            return
+        expanded = Path(path).expanduser()
+        if expanded == Path.home():
+            return
+        name = PurePosixPath(str(expanded).replace("\\", "/")).name
+        if not name or name in {"~", "/", "."} or name.startswith("."):
+            return
+        counts[name] += 1
+
+    for raw_path in scope_paths:
+        add_path(str(raw_path))
+    for message in messages:
+        text = str(message.get("text") or "")
+        for raw_path in _CWD_PATTERN.findall(text):
+            add_path(raw_path)
+    if not counts:
+        return None
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
 def _import_files(
     paths: Iterable[str],
     *,
@@ -510,7 +553,10 @@ def _import_files(
         session = reader(path)
         if not session["messages"]:
             continue
-        session["project"] = label
+        hint = session.get("project_hint") or derive_project_hint(session["messages"])
+        session["import_label"] = label
+        session["project_hint"] = hint
+        session["project"] = hint or label
         session["namespace"] = label
         session["environment"] = environment
         sessions.append(session)

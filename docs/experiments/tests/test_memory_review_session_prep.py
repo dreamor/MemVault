@@ -207,6 +207,30 @@ class CodexImportTests(unittest.TestCase):
         self.assertEqual(sessions[0]["namespace"], "demo")
         self.assertEqual(sessions[0]["environment"], "experiment")
 
+    def test_project_hint_comes_from_environment_context(self):
+        messages = [
+            {
+                "turn_seq": 0,
+                "role": "user",
+                "text": "<environment_context>\n  <cwd>~/Documents/Workspace/sample-project</cwd>\n"
+                "  <filesystem><workspace_roots><root>~/Documents/Workspace/sample-project</root>"
+                "</workspace_roots></filesystem>\n</environment_context>",
+            }
+        ]
+        self.assertEqual(prep.derive_project_hint(messages), "sample-project")
+        self.assertIsNone(prep.derive_project_hint([{"text": "no paths here"}]))
+
+    def test_project_hint_prefers_rollout_cwd_over_import_label(self):
+        self.assertEqual(
+            prep.derive_project_hint([], ["/tmp/one/sample-project", "/tmp/two/sample-project"]),
+            "sample-project",
+        )
+        self.assertEqual(
+            prep.derive_project_hint([], [r"C:\work\sample-project"]),
+            "sample-project",
+        )
+        self.assertIsNone(prep.derive_project_hint([], [str(Path.home())]))
+
 
 class ClaudeImportTests(unittest.TestCase):
     def test_extracts_tool_use_results_and_skips_sidechains(self):
@@ -243,7 +267,10 @@ class ClaudeImportTests(unittest.TestCase):
                 [str(path)], label="claude-demo", environment="local"
             )
             index = prep.build_session_index(sessions)
-        self.assertEqual(sessions[0]["project"], "claude-demo")
+        self.assertEqual(sessions[0]["project"], "project-a")
+        self.assertEqual(sessions[0]["project_hint"], "project-a")
+        self.assertEqual(sessions[0]["import_label"], "claude-demo")
+        self.assertEqual(sessions[0]["namespace"], "claude-demo")
         self.assertEqual(index[0]["source"], "claude-code-rollout")
         self.assertEqual(index[0]["tool_result_count"], 1)
         self.assertEqual(index[0]["scope_path_count"], 2)

@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   chosen quote; `valuable` rates the statement itself; and `duplicate` means
   already covered by another candidate or an existing memory, never "already
   in the docs". That subset yields 12 unique new valuable claims and 10 safe
-  ones; the full 143-candidate human run is still pending.
+  ones; the later 30-session human pilot is summarized below.
 
 - Added `reground` to the offline memory-review harness
   (`docs/experiments/memory_review_increment.py`). It rechecks each candidate's
@@ -72,6 +72,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   context collection: read-only existing-memory enrichment for C2 and production
   `memvault-cli extract` output for A0 against a scratch database, with tests and
   private-path guidance.
+
+- Completed the 30-session human pilot for the memory-review increment. B
+  (existing extractor plus correction-adjacent context) added 6–8 safe unique
+  claims versus a minimum of 3 and clearly beat C1/C2, so the next step is to
+  improve the existing extractor rather than add a separate review phase. B
+  still failed the frozen scope and overgeneralization gates on four candidates
+  that copied the import bucket into `project`; the importer now derives and
+  stamps the real project instead. Targeted retesting remains required because
+  three B rows and seven `source_known` fields are unlabelled.
+
+### Fixed
+
+- Memory-review session import no longer uses the import label as the project.
+  It records the label separately and derives `project_hint` from rollout `cwd`
+  metadata or environment `<cwd>`/`<root>` context. Candidate normalization
+  repairs an empty project or one that exactly echoes the namespace/import
+  bucket, and records `scope_repaired=true`. A read-only replay repaired all
+  four failing pilot candidates from the import bucket to the real project.
 
 ## [0.8.1] - 2026-12-11
 
