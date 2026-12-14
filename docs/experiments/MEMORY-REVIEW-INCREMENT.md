@@ -201,6 +201,26 @@ to the same tail budget the hook uses.
   cannot pass the Inbox grounding gate without a separate attribution step, and
   `grounded`/`supported` are recorded as not evaluable for A0.
 
+### Grounding recompute (2026-12-14)
+
+Candidate reports can be assembled from several runs, so a stored
+`grounded`/`evidence_problems` value may be stale even when the evidence list is
+correct. `reground` rechecks each quote against the original session turns and
+writes every change to a separate audit file:
+
+* a quote found in the declared turn stays as-is;
+* a quote found in exactly one other turn is retargeted and recorded;
+* a quote found in several turns is rejected as ambiguous;
+* a model candidate with no evidence is `unresolved`;
+* an A0 candidate with no evidence stays `grounded=null` and is not evaluable.
+
+It never silently repairs a quote. On the 30-session pilot it changed 8 model
+candidates from `false` to `true`, changed none in the other direction,
+retargeted no quotes, and left one model candidate unresolved (missing
+evidence). All 74 A0 candidates remain not evaluable because production output
+carries no quotes. Human annotation and scoring must use the regrounded candidate
+file and the regenerated blind template.
+
 ### Assistant pre-annotation (not human labels)
 
 | Arm | Runs | Error runs | Candidates | Pre-annotated valuable | Precision | Candidates per valuable |
@@ -369,15 +389,22 @@ python3 docs/experiments/memory_review_increment.py generate \
   --model-retries 1 \
   --max-context-chars 8000
 
-# 2. Emit annotation rows (JSONL).
-python3 docs/experiments/memory_review_increment.py template \
+# 2. Recompute grounding against the source sessions and audit every change.
+python3 docs/experiments/memory_review_increment.py reground \
   --candidates /private/path/candidates.json \
+  --sessions /private/path/sessions.jsonl \
+  --out /private/path/candidates-regrounded.json \
+  --audit-out /private/path/regrounding-audit.json
+
+# 3. Emit annotation rows (JSONL) from the regrounded candidates.
+python3 docs/experiments/memory_review_increment.py template \
+  --candidates /private/path/candidates-regrounded.json \
   --out /private/path/annotations.jsonl \
   --blind
 
-# 3. Score completed annotations.
+# 4. Score completed annotations against the same regrounded candidates.
 python3 docs/experiments/memory_review_increment.py score \
-  --candidates /private/path/candidates.json \
+  --candidates /private/path/candidates-regrounded.json \
   --annotations /private/path/annotations.jsonl \
   --out /private/path/report.json
 ```
@@ -416,11 +443,17 @@ python3 -B -m unittest discover -s docs/experiments/tests \
 
 ## Implementation
 
-`memory_review_increment.py` is stdlib-only and has three commands:
+`memory_review_increment.py` is stdlib-only and has four commands:
 
 * `generate` — builds arms, calls the model and writes candidate JSON;
+* `reground` — rechecks evidence against the source sessions and writes both
+  corrected candidates and a grounding audit;
 * `template` — emits an annotation JSONL template;
 * `score` — joins annotations and writes the report.
+
+Annotation and scoring should always use the regrounded candidate file: a stale
+`grounded=false` would otherwise be counted as a model error even when the quote
+is valid.
 
 Model responses are parsed strictly. A response that cannot be parsed, a quote
 that is not visible, a candidate with no evidence, and a relation with a
