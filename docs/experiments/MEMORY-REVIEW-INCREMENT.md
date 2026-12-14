@@ -313,6 +313,44 @@ enter an Inbox until a separate attribution step locates supporting evidence.
 Existing memories attached for C2 are context only and are never independent
 evidence.
 
+## A0 attribution prototype (read-only)
+
+`memory_review_attribution.py` narrows the manual search for A0 evidence. For
+each candidate it lexically ranks user statements and tool results from the
+same sanitized session, and reports the best snippets plus alternatives. It
+never edits the candidate file, never writes to the database and never sets
+`grounded=true`.
+
+The output statuses are deliberately weak claims:
+
+* `located` — the snippet shares enough terms to be worth reading;
+* `weak` — there is a partial match, but below the score gate;
+* `not_found` — no eligible user statement or tool result matched;
+* `skipped_existing_evidence` — the candidate already carries a quote.
+
+`supported` and `scope_correct` stay unset. A located snippet is a lead, not
+proof that the quote supports the memory. User-role host instructions
+(`AGENTS.md`, environment context) are excluded, and snippets containing
+heartbeat/automation markers are flagged rather than treated as personal
+preferences.
+
+```bash
+python3 docs/experiments/memory_review_attribution.py \
+  --candidates ~/.memvault/experiments/memory-review/pilot30-hub-v4-candidates-regrounded.json \
+  --sessions ~/.memvault/experiments/memory-review/curated-sessions-c2-a0.jsonl \
+  --out ~/.memvault/experiments/memory-review/pilot30-a0-attribution.json \
+  --jsonl-out ~/.memvault/experiments/memory-review/pilot30-a0-attribution.jsonl \
+  --arms a0
+```
+
+On the 30-session pilot (score gate 0.35), 29/74 A0 candidates were `located`,
+44 were `weak` and 1 was `not_found`. Eleven located rows were flagged as
+possible automation instructions; all eleven point at one heartbeat tool result
+that ten candidates reused. That is evidence that the production baseline
+conflates automation instructions with user preferences/facts, not evidence
+that those memories are valid. These counts are a triage signal only; every
+row still needs human review.
+
 ## Preparing a private sample
 
 `memory_review_session_prep.py` converts local Codex and Claude Code rollouts

@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   production-baseline candidates remain not evaluable because their output has
   no quotes. Annotation and scoring now run against the regrounded candidates.
 
+- Added `docs/experiments/memory_review_attribution.py`, a read-only lexical
+  triage for unquoted A0 candidates. It ranks eligible user statements and tool
+  results from the same sanitized session, excludes user-role host instructions,
+  flags heartbeat/automation snippets, and reports `located`/`weak`/`not_found`
+  without setting `supported` or `scope_correct`. On the 30-session pilot, 29/74
+  candidates were located at a 0.35 gate and 11 located rows were flagged as
+  possible automation instructions, all from one reused heartbeat result.
+
 - Offline memory-review increment harness (`docs/experiments/memory_review_increment.py`)
   with A0/A1/B/C1/C2 arms, synthetic session fixtures and unit tests. It measures
   whether user corrections, failure/fix/verification evidence and existing-memory
