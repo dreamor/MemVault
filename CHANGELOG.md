@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Added `reground` to the offline memory-review harness
+  (`docs/experiments/memory_review_increment.py`). It rechecks each candidate's
+  evidence quotes against the original sanitized session turns, retargets a
+  quote only when it occurs in exactly one other turn, rejects ambiguous or
+  missing quotes, and writes a separate audit file for every change. The
+  30-session pilot recompute corrected 8 stale `grounded=false` flags, changed
+  none in the other direction, and left one model candidate unresolved; the 74
+  production-baseline candidates remain not evaluable because their output has
+  no quotes. Annotation and scoring now run against the regrounded candidates.
+
 - Offline memory-review increment harness (`docs/experiments/memory_review_increment.py`)
   with A0/A1/B/C1/C2 arms, synthetic session fixtures and unit tests. It measures
   whether user corrections, failure/fix/verification evidence and existing-memory

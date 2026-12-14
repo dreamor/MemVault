@@ -223,6 +223,99 @@ class ParsingTests(unittest.TestCase):
             mri.build_prompt(session, "a1", "context", profile="missing")
 
 
+class RegroundTests(unittest.TestCase):
+    def candidate(self, **overrides) -> dict:
+        row = {
+            "candidate_id": "c1",
+            "session_id": "test-session",
+            "arm": "a1",
+            "source": "model",
+            "evidence": [{"turn_seq": 0, "quote": "部署前先检查 migration 锁"}],
+            "grounded": False,
+            "evidence_problems": ["quote not found in turn 9"],
+        }
+        row.update(overrides)
+        return row
+
+    def test_recomputes_stale_grounding_false(self):
+        session = session_with([message(0, "user", "部署前先检查 migration 锁。")])
+        data = {"candidates": [self.candidate()]}
+        regrounded, audit = mri.reground_candidates(data, [session])
+        candidate = regrounded["candidates"][0]
+        self.assertTrue(candidate["grounded"])
+        self.assertEqual(candidate["evidence_problems"], [])
+        self.assertEqual(audit["counts"]["false_to_true"], 1)
+        self.assertEqual(audit["counts"]["changed"], 1)
+
+    def test_unique_quote_is_retargeted(self):
+        session = session_with(
+            [
+                message(0, "user", "先看一下当前状态。"),
+                message(3, "user", "以后部署前先检查 migration 锁。"),
+            ]
+        )
+        data = {
+            "candidates": [
+                self.candidate(
+                    evidence=[{"turn_seq": 0, "quote": "以后部署前先检查 migration 锁"}]
+                )
+            ]
+        }
+        regrounded, audit = mri.reground_candidates(data, [session])
+        candidate = regrounded["candidates"][0]
+        self.assertTrue(candidate["grounded"])
+        self.assertEqual(candidate["evidence"][0]["turn_seq"], 3)
+        self.assertEqual(audit["counts"]["retargeted_evidence"], 1)
+        self.assertFalse(data["candidates"][0]["evidence"][0]["turn_seq"] == 3)
+
+    def test_ambiguous_quote_is_rejected(self):
+        session = session_with(
+            [
+                message(0, "user", "以后部署前先检查 migration 锁。"),
+                message(2, "assistant", "以后部署前先检查 migration 锁。"),
+            ]
+        )
+        data = {
+            "candidates": [
+                self.candidate(
+                    evidence=[{"turn_seq": 1, "quote": "以后部署前先检查 migration 锁"}]
+                )
+            ]
+        }
+        regrounded, audit = mri.reground_candidates(data, [session])
+        candidate = regrounded["candidates"][0]
+        self.assertFalse(candidate["grounded"])
+        self.assertIn("ambiguous", candidate["evidence_problems"][0])
+        self.assertEqual(audit["counts"]["unresolved_candidates"], 1)
+
+    def test_a0_without_evidence_is_not_evaluable(self):
+        session = session_with([])
+        data = {
+            "candidates": [
+                {
+                    "candidate_id": "a0-1",
+                    "session_id": "test-session",
+                    "arm": "a0",
+                    "source": "baseline",
+                    "evidence": [],
+                    "grounded": None,
+                    "evidence_problems": [],
+                }
+            ]
+        }
+        regrounded, audit = mri.reground_candidates(data, [session])
+        self.assertIsNone(regrounded["candidates"][0]["grounded"])
+        self.assertEqual(audit["counts"]["not_evaluable_candidates"], 1)
+
+    def test_missing_session_is_recorded_not_silently_grounded(self):
+        data = {"candidates": [self.candidate(session_id="missing")]}
+        regrounded, audit = mri.reground_candidates(data, [])
+        candidate = regrounded["candidates"][0]
+        self.assertFalse(candidate["grounded"])
+        self.assertIn("not available", candidate["evidence_problems"][0])
+        self.assertEqual(audit["counts"]["unresolved_candidates"], 1)
+
+
 class ScoringTests(unittest.TestCase):
     def candidate(self, cid: str, arm: str, session_id: str, content: str) -> dict:
         return {

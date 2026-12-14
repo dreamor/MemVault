@@ -42,6 +42,7 @@ No real transcript is needed to try the harness; see
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import hashlib
 import json
@@ -1002,6 +1003,214 @@ def load_candidates(path: Path) -> dict[str, Any]:
     return data
 
 
+def reground_candidates(
+    data: dict[str, Any],
+    sessions: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Recompute evidence grounding against the original session turns.
+
+    Candidate reports may be assembled from several runs. Their stored
+    ``evidence_problems`` can therefore be stale even though the evidence list
+    itself is correct. This function treats the evidence list and the source
+    sessions as authoritative, retargets a quote only when it occurs in exactly
+    one turn, and records every change in a separate audit object.
+    """
+
+    session_map = {str(session.get("session_id")): session for session in sessions}
+    result = copy.deepcopy(data)
+    details: list[dict[str, Any]] = []
+    counts = {
+        "candidates": 0,
+        "model_candidates": 0,
+        "baseline_candidates": 0,
+        "changed": 0,
+        "false_to_true": 0,
+        "true_to_false": 0,
+        "retargeted_evidence": 0,
+        "rejected_evidence": 0,
+        "unresolved_candidates": 0,
+        "not_evaluable_candidates": 0,
+    }
+    by_arm: dict[str, dict[str, int]] = {}
+
+    for candidate in result.get("candidates") or []:
+        counts["candidates"] += 1
+        arm = str(candidate.get("arm") or "unknown")
+        arm_counts = by_arm.setdefault(
+            arm,
+            {
+                "candidates": 0,
+                "changed": 0,
+                "retargeted_evidence": 0,
+                "rejected_evidence": 0,
+                "unresolved": 0,
+                "not_evaluable": 0,
+            },
+        )
+        arm_counts["candidates"] += 1
+        source = str(candidate.get("source") or "")
+        if candidate.get("arm") == "a0" or source == "baseline":
+            counts["baseline_candidates"] += 1
+        else:
+            counts["model_candidates"] += 1
+
+        session_id = str(candidate.get("session_id") or "")
+        session = session_map.get(session_id)
+        original_grounded = candidate.get("grounded")
+        original_problems = list(candidate.get("evidence_problems") or [])
+        evidence = candidate.get("evidence") or []
+
+        if session is None:
+            problems = [f"session {session_id} is not available"]
+            candidate["grounded"] = False if evidence else None
+            candidate["evidence_problems"] = problems
+            candidate["rejected_evidence"] = evidence
+            candidate["evidence"] = []
+            counts["unresolved_candidates"] += 1
+            arm_counts["unresolved"] += 1
+            details.append(
+                {
+                    "candidate_id": candidate.get("candidate_id"),
+                    "arm": arm,
+                    "session_id": session_id,
+                    "original_grounded": original_grounded,
+                    "grounded": candidate["grounded"],
+                    "evidence_problems": problems,
+                    "retargeted_evidence": [],
+                }
+            )
+            continue
+
+        if not evidence:
+            if candidate.get("arm") == "a0" or source == "baseline":
+                candidate["grounded"] = None
+                candidate["evidence_problems"] = []
+                candidate["rejected_evidence"] = []
+                counts["not_evaluable_candidates"] += 1
+                arm_counts["not_evaluable"] += 1
+            else:
+                candidate["grounded"] = False
+                candidate["evidence_problems"] = ["missing evidence"]
+                candidate["rejected_evidence"] = []
+                counts["unresolved_candidates"] += 1
+                arm_counts["unresolved"] += 1
+            continue
+
+        turn_texts: dict[int, list[str]] = {}
+        for raw_turn in session.get("messages") or []:
+            turn = _turn_from_dict(raw_turn)
+            turn_texts.setdefault(turn.seq, []).append(turn.text)
+
+        grounded_evidence: list[dict[str, Any]] = []
+        rejected_evidence: list[dict[str, Any]] = []
+        problems: list[str] = []
+        retargeted: list[dict[str, Any]] = []
+        for item in evidence:
+            if not isinstance(item, dict):
+                problems.append("evidence item is not an object")
+                rejected_evidence.append(item)
+                continue
+            quote = str(item.get("quote", "") or "").strip()
+            quote_norm = _norm_text(quote)
+            try:
+                declared_seq = int(item.get("turn_seq"))
+            except (TypeError, ValueError):
+                problems.append("evidence turn_seq is not an integer")
+                rejected_evidence.append(item)
+                continue
+            if len(quote_norm) < 4:
+                problems.append(f"quote too short for turn {declared_seq}")
+                rejected_evidence.append(item)
+                continue
+
+            declared_texts = turn_texts.get(declared_seq) or []
+            if any(quote_norm in _norm_text(text) for text in declared_texts):
+                grounded_evidence.append(
+                    {"turn_seq": declared_seq, "quote": quote}
+                )
+                continue
+
+            matches = [
+                seq
+                for seq, texts in sorted(turn_texts.items())
+                if any(quote_norm in _norm_text(text) for text in texts)
+            ]
+            if len(matches) == 1:
+                target_seq = matches[0]
+                grounded_evidence.append({"turn_seq": target_seq, "quote": quote})
+                retargeted.append(
+                    {
+                        "from_turn": declared_seq,
+                        "to_turn": target_seq,
+                        "quote": quote,
+                    }
+                )
+            elif matches:
+                problems.append(
+                    f"quote is ambiguous across turns {matches} (declared {declared_seq})"
+                )
+                rejected_evidence.append(
+                    {"turn_seq": declared_seq, "quote": quote}
+                )
+            else:
+                problems.append(f"quote not found in session (declared {declared_seq})")
+                rejected_evidence.append(
+                    {"turn_seq": declared_seq, "quote": quote}
+                )
+
+        candidate["evidence"] = grounded_evidence
+        candidate["rejected_evidence"] = rejected_evidence
+        candidate["evidence_problems"] = problems
+        candidate["grounded"] = bool(grounded_evidence) and not problems
+        counts["retargeted_evidence"] += len(retargeted)
+        counts["rejected_evidence"] += len(rejected_evidence)
+        arm_counts["retargeted_evidence"] += len(retargeted)
+        arm_counts["rejected_evidence"] += len(rejected_evidence)
+        if candidate["grounded"] is False:
+            counts["unresolved_candidates"] += 1
+            arm_counts["unresolved"] += 1
+
+        changed = candidate["grounded"] != original_grounded
+        if changed:
+            counts["changed"] += 1
+            arm_counts["changed"] += 1
+            if original_grounded is False and candidate["grounded"] is True:
+                counts["false_to_true"] += 1
+            elif original_grounded is True and candidate["grounded"] is False:
+                counts["true_to_false"] += 1
+
+        if changed or retargeted or rejected_evidence or original_problems != problems:
+            details.append(
+                {
+                    "candidate_id": candidate.get("candidate_id"),
+                    "arm": arm,
+                    "session_id": session_id,
+                    "original_grounded": original_grounded,
+                    "grounded": candidate["grounded"],
+                    "original_evidence_problems": original_problems,
+                    "evidence_problems": problems,
+                    "retargeted_evidence": retargeted,
+                    "rejected_evidence": rejected_evidence,
+                }
+            )
+
+    audit = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "source_session_count": len(sessions),
+        "candidate_count": counts["candidates"],
+        "counts": counts,
+        "by_arm": by_arm,
+        "details": details,
+    }
+    result["regrounding"] = {
+        "generated_at": audit["generated_at"],
+        "source_session_count": len(sessions),
+        "counts": counts,
+    }
+    return result, audit
+
+
 def load_annotations(path: Path) -> dict[str, dict[str, Any]]:
     annotations: dict[str, dict[str, Any]] = {}
     with path.open(encoding="utf-8") as stream:
@@ -1338,6 +1547,28 @@ def cmd_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reground(args: argparse.Namespace) -> int:
+    data = load_candidates(Path(args.candidates))
+    sessions = load_sessions(Path(args.sessions))
+    regrounded, audit = reground_candidates(data, sessions)
+    _write_json(Path(args.out), regrounded)
+    _write_json(Path(args.audit_out), audit)
+    counts = audit["counts"]
+    print(
+        "regrounded "
+        f"{counts['candidates']} candidates: "
+        f"{counts['changed']} changed, "
+        f"{counts['false_to_true']} false→true, "
+        f"{counts['true_to_false']} true→false, "
+        f"{counts['retargeted_evidence']} evidence retargeted, "
+        f"{counts['unresolved_candidates']} unresolved, "
+        f"{counts['not_evaluable_candidates']} not evaluable"
+    )
+    print(f"wrote regrounded candidates to {args.out}")
+    print(f"wrote audit to {args.audit_out}")
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     data = load_candidates(Path(args.candidates))
     annotations = load_annotations(Path(args.annotations))
@@ -1379,6 +1610,16 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("--out", required=True)
     template.add_argument("--blind", action="store_true", help="omit arm/stratum for blind annotation")
     template.set_defaults(func=cmd_template)
+
+    reground = sub.add_parser(
+        "reground",
+        help="recompute candidate grounding against the original session turns",
+    )
+    reground.add_argument("--candidates", required=True)
+    reground.add_argument("--sessions", required=True, help="sanitized session JSONL")
+    reground.add_argument("--out", required=True, help="regrounded candidate JSON")
+    reground.add_argument("--audit-out", required=True, help="grounding audit JSON")
+    reground.set_defaults(func=cmd_reground)
 
     score = sub.add_parser("score", help="score annotations")
     score.add_argument("--candidates", required=True)
