@@ -104,7 +104,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   stamps the real project instead. Targeted retesting remains required because
   three B rows and seven `source_known` fields are unlabelled.
 
+### Changed
+
+- Refreshed dependency surfaces: Rust (chrono 0.4.46, rmcp 3.13.0,
+  dialoguer 0.12.1, serde 1.0.230), dashboard (jsdom 31.3.0, vite 8.4.3,
+  @types/node 26.6.12, @testing-library/user-event 14.6.15), obsidian-plugin
+  (@types/node 26.6.12, eslint 10.17.0, typescript-eslint 8.76.0), and
+  dsh-plugin (@types/node 26.6.12). Embedded dashboard assets were resynced
+  after the Vite bump.
+
 ### Fixed
+
+- The Obsidian plugin now pins `eslint` exactly. Its
+  `eslint-plugin-obsidianmd` peer range (`>=9.19.0`) made `npm ci`
+  re-resolve eslint to the newest release, so every eslint release ahead of
+  the lockfile turned CI red (`lock file's eslint@10.16.0 does not satisfy
+  eslint@10.17.0`).
 
 - Memory-review session import no longer uses the import label as the project.
   It records the label separately and derives `project_hint` from rollout `cwd`
