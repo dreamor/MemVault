@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The Codex bundle now ships the portable Agent Plugins 1.0.0 manifest at
+  `plugins/memvault/plugin.json`. It declares the MCP transport in the root
+  `mcp.json`, moves Codex listing metadata to
+  `extensions.com.openai.interface`, and explicitly points
+  `extensions.com.openai.hooks` at `./hooks/hooks.json`; the explicit path is
+  required because a plugin-root manifest otherwise suppresses Codex's default
+  hook discovery. Hook commands prefer `${PLUGIN_ROOT}` and fall back to
+  `${CLAUDE_PLUGIN_ROOT}`, while the existing `.codex-plugin` and
+  `.claude-plugin` manifests remain compatibility fallbacks.
+
 - Hook extraction now implements the B-arm correction-context behavior in the
   production LLM path. Assistant prose immediately before or after a user
   correction is included only as clearly labeled non-evidence context, the

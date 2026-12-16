@@ -903,12 +903,15 @@ Beyond the generic MCP configs above, one-command native plugins exist for:
   `plugin` key, it is inert under V2 and should be deleted manually.
 - **Codex**: `codex plugin marketplace add dreamor/memvault`, then install
   `memvault@memvault` from the plugin browser (or enable it in the project
-  `.codex/config.toml`). This installs the same plugin Claude Code uses; the
-  bundle also ships a Codex-native `.codex-plugin/plugin.json` that reuses the
-  portable `mcp.json` and leaves `hooks` unset so Codex discovers the shared
-  `hooks/hooks.json`. The hooks detect Codex and default to the `codex` agent
-  id (add the matching `codex` profile from `agents.example.yaml` to
-  `~/.memvault/agents.yaml`).
+  `.codex/config.toml`). This installs the same plugin Claude Code uses. The
+  portable root `plugin.json` declares `extensions.com.openai.hooks =
+  "./hooks/hooks.json"` explicitly, because Codex suppresses default hook-file
+  discovery whenever a plugin-root manifest exists. The `.codex-plugin` and
+  `.claude-plugin` manifests remain compatibility layers for older Codex and
+  Claude Code releases. Hook commands prefer Codex's `${PLUGIN_ROOT}` and fall
+  back to `${CLAUDE_PLUGIN_ROOT}`. The hooks detect Codex and default to the
+  `codex` agent id (add the matching `codex` profile from
+  `agents.example.yaml` to `~/.memvault/agents.yaml`).
   Codex also requires a one-time hook approval: the `SessionStart`/`Stop`/
   `SessionEnd` entries appear in `/hooks` and do nothing until trusted (trust
   is pinned to the script hashes, so a hook edit asks again). `SessionEnd`

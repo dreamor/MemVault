@@ -10,24 +10,23 @@ honestly:
 |---|---|
 | MCP (22 tools + 2 resources) | ✅ bundled via the plugin's `mcp.json` |
 | Skills (recall / review / save / sync) | ✅ discovered from the plugin's `skills/` |
-| Session-start recall | ✅ documented-compatible, trust once — Codex bundles plugin hooks from the same `hooks/hooks.json` with identical `SessionStart`/`Stop` event names; it sets `CLAUDE_PLUGIN_ROOT` for hook compatibility, forwards the same stdin fields (`session_id`, `cwd`, …) and consumes the same `hookSpecificOutput.additionalContext` envelope. Hooks stay skipped until reviewed once via `/hooks`; trust is pinned to the script hash, so changed scripts re-require review |
+| Session-start recall | ✅ documented-compatible, trust once — Codex bundles plugin hooks from the same `hooks/hooks.json` with identical `SessionStart`/`Stop` event names; it sets `PLUGIN_ROOT` and the backward-compatible `CLAUDE_PLUGIN_ROOT`, forwards the same stdin fields (`session_id`, `cwd`, …) and consumes the same `hookSpecificOutput.additionalContext` envelope. Hooks stay skipped until reviewed once via `/hooks`; trust is pinned to the script hash, so changed scripts re-require review |
 | End-of-session extraction | ✅ documented-compatible, trust once + opt-in — Codex runs the same `Stop` hook semantics, and `memvault-cli extract` parses Codex's `rollout.jsonl` natively (developer app-context, tool-call and UI-event rows stay out). Still gated behind `MEMVAULT_HOOK_EXTRACT=1` and the friction gate; the rollout format is officially unstable, so drift degrades to noisy drafts, never silence |
 | Rules file (`AGENTS.md`) | ✅ same as before, via `memvault-cli sync` |
 
 ## Hook loading, trust, and the plugin manifest
 
-Codex reads the bundle's `plugins/memvault/.claude-plugin/plugin.json`
-compatibility manifest. **Do not add a plugin-root `plugin.json`.**
-`codex-cli 0.163.0-alpha.11.1` re-exposed the older behavior: with a
-portable Agent Plugins manifest at the plugin root, Codex treats it as
-authoritative and does *not* enumerate `hooks/hooks.json`, even when
-the manifest leaves `hooks` unset. Visible MCP servers and skills can
-make the plugin look healthy, while `SessionStart` recall silently
-never registers. `plugins/memvault/tests/run-tests.sh` and CI's
-`agent-plugins` job fail on the manifest's presence as a guard.
+Current Codex builds read the portable Agent Plugins manifest at
+`plugins/memvault/plugin.json`. It declares
+`extensions.com.openai.hooks = "./hooks/hooks.json"` explicitly, because
+Codex treats a plugin-root manifest as authoritative and suppresses default
+`hooks/hooks.json` discovery. The `.codex-plugin/plugin.json` and
+`.claude-plugin/plugin.json` manifests remain compatibility fallbacks for
+older Codex and Claude Code releases. Visible MCP servers and skills alone do
+not prove recall is active, so `plugins/memvault/tests/run-tests.sh` and CI
+assert the explicit hook path and manifest parity.
 
-Verified on `codex-cli 0.163.0-alpha.11.1`: removing the plugin-root
-manifest restores plugin-hook registration. `codex exec
+`codex exec
 --dangerously-bypass-hook-trust` is accepted as a noninteractive
 loader check once it registers and executes the plugin `SessionStart`
 hook (for example, via `${TMPDIR:-/tmp}/memvault-hook.log`). Keep that

@@ -5,7 +5,7 @@
       "type": "stdio",
       "command": "./bin/memvault-mcp-launcher",
       "args": ["--transport", "stdio"],
-      "cwd": "."
+      "cwd": "./"
     }
   }
 }
