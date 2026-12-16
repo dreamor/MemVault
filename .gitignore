@@ -62,6 +62,16 @@ venv/
 __pycache__/
 *.pyc
 
+# Private agent inputs and local replay outputs (synthetic fixtures live separately)
+.qoder-input-files/
+.codex/sessions/
+.codex/archived_sessions/
+rollout-*.jsonl*
+docs/experiments/*.jsonl*
+docs/experiments/v*-*.json
+docs/experiments/*-review.html
+docs/experiments/memory-review/
+
 # Experiment run artifacts (regenerable via the verify_*.py scripts)
 docs/experiments/h5_results.json
 docs/experiments/h7_results.json
