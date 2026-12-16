@@ -2,7 +2,9 @@
 
 Current state: **v0.8.1 is shipped** (all 7 release-locked channels verified
 serving it: github-release, crates-io, npm-bin, homebrew, ghcr, dockerhub,
-mcp-registry). Since 0.6.2, the Codex plugin ships only `plugins/memvault/.claude-plugin/plugin.json`; `plugins/memvault/plugin.json` is deliberately absent. crates.io (4 crates), npm
+mcp-registry). The Codex bundle now ships the portable
+`plugins/memvault/plugin.json` plus the `.claude-plugin` and `.codex-plugin`
+compatibility manifests. crates.io (4 crates), npm
 (`@dreamor/dsh-memvault`), Homebrew (`dreamor/tap`), ghcr.io + Docker Hub, the
 official MCP Registry (`io.github.dreamor/memvault`) and the Obsidian community
 directory are all live, and the repo is public. crates.io and npm use OIDC
@@ -58,15 +60,16 @@ these in the same commit:
 - `Cargo.toml` (`[workspace.package] version`), the `memvault-core` version
   requirement in each of `crates/memvault-cli|memvault-mcp|memvault-proxy/Cargo.toml`,
   and the regenerated `Cargo.lock`.
-- `plugin.json`, `plugins/memvault/.claude-plugin/plugin.json`,
+- `plugin.json`, `plugins/memvault/plugin.json`,
+  `plugins/memvault/.claude-plugin/plugin.json`,
   `plugins/memvault/.codex-plugin/plugin.json`, `.qoder-plugin/plugin.json`,
   `gemini-extension.json`, `pi-extension/package.json`.
-- The plugin bundle ships only
-  `plugins/memvault/.claude-plugin/plugin.json`. Do **not** add
-  `plugins/memvault/plugin.json`: even without an explicit `hooks` field, its
-  presence made Codex `0.163.0-alpha.11.1` stop enumerating
-  `hooks/hooks.json` (see `docs/TROUBLESHOOTING.md` §7.4 and
-  `integrations/codex/README.md`).
+- The portable plugin manifest must keep
+  `extensions.com.openai.hooks == "./hooks/hooks.json"`. Codex suppresses
+  default `hooks/hooks.json` enumeration when a plugin-root manifest exists,
+  so an explicit hook declaration is what preserves SessionStart/Stop
+  registration on current Codex builds (see `docs/TROUBLESHOOTING.md` §7.4
+  and `integrations/codex/README.md`).
 - `dsh-plugin/package.json` + its `package-lock.json`, and
   `dashboard/package.json` + its `package-lock.json` (the dashboard manifest
   drifted at 0.4.0 through the 0.4.2/0.4.3 cycle).

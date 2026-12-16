@@ -13,9 +13,10 @@ Run these checks in order and capture the real output:
 2. **Version alignment** — first compare `memvault-cli --version` with
    `memvault-mcp --version`; they must match. Then read the plugin manifest
    version only when the host actually exposes the bundle path:
-   - if `${CLAUDE_PLUGIN_ROOT}` is set, read
-     `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`;
-   - if it is **not** set, do not read a path that still contains `${…}` — it
+   - if `${PLUGIN_ROOT}` or `${CLAUDE_PLUGIN_ROOT}` is set, read the portable
+     `${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/plugin.json` and cross-check its
+     version with the host-specific manifests;
+   - if neither is set, do not read a path that still contains `${…}` — it
      resolves to a literal directory that does not exist. Report the manifest
      version as `unknown` and name the host that did not expose the plugin
      root, instead of reporting a mismatch against a path you never read.

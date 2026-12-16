@@ -136,7 +136,7 @@ project's `.codex/config.toml`:
 enabled = true
 ```
 
-Two Codex-specific notes:
+Codex-specific notes:
 
 - **Self-healing backend.** The `SessionStart` hook also runs
   `hooks/ensure-server.sh`, which calls the idempotent
@@ -151,16 +151,16 @@ Two Codex-specific notes:
   untrusted hook is listed but skipped. Approve the bundled `SessionStart` /
   `Stop` entries in `/hooks`; the review is pinned to script hashes, so
   editing a hook asks again.
-- **Two manifests, one bundle.** Claude Code reads
-  `.claude-plugin/plugin.json`; Codex reads the native
-  `.codex-plugin/plugin.json`. The Codex manifest mirrors the version and
-  listing metadata, declares `skills`, and points `mcpServers` at the
-  portable plugin-root `mcp.json`. It deliberately omits `hooks`, so Codex
-  discovers the shared `hooks/hooks.json`; Codex exports both
-  `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` to hook processes. Do not add a
-  plugin-root `plugin.json`: on Codex `0.163.0-alpha.11.1` its presence stops
-  default `hooks/hooks.json` discovery. `tests/run-tests.sh` and CI enforce
-  all of this.
+- **Three manifests, one bundle.** Current Codex builds read the portable
+  Agent Plugins manifest at `plugin.json`; `extensions.com.openai` supplies
+  the listing metadata and explicitly declares `./hooks/hooks.json`. The
+  `.codex-plugin/plugin.json` manifest remains a compatibility fallback for
+  older Codex releases, and Claude Code keeps reading
+  `.claude-plugin/plugin.json`. Hook commands prefer Codex's documented
+  `${PLUGIN_ROOT}` and fall back to `${CLAUDE_PLUGIN_ROOT}`. The explicit
+  hook declaration is required: Codex suppresses default `hooks/hooks.json`
+  discovery whenever a plugin-root manifest exists. `tests/run-tests.sh` and
+  CI enforce the schema, manifest parity, and explicit hook path.
 
 ## Environment
 
@@ -215,5 +215,6 @@ an outage is visible without `MEMVAULT_HOOK_DEBUG=1`.
   browser if the cache is still stale.
 - On Codex, confirm the hooks actually loaded before debugging anything else:
   they must appear as plugin hooks in `/hooks`. If they are absent, verify the
-  installed bundle contains `.claude-plugin/plugin.json` and
-  `hooks/hooks.json` but **no** plugin-root `plugin.json`.
+  installed bundle contains `plugin.json` with
+  `extensions.com.openai.hooks == "./hooks/hooks.json"`, plus
+  `hooks/hooks.json` and the compatibility manifests.

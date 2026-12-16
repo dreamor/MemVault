@@ -633,26 +633,30 @@ memvault-cli --version   # hook must be able to find a working binary
 and MCP tools work, but sessions never start with recalled memories — and no
 stderr warning appears, because the hook script is never executed.
 
-**Cause**: A plugin-root `plugin.json` (including the portable Agent
-Plugins manifest added in 0.6.1) makes Codex treat that manifest as
-authoritative and stop enumerating `hooks/hooks.json`, even when the manifest
-does not define `hooks`. Codex `0.163.0-alpha.11.1` confirms this behavior,
-so MCP/skills can look healthy while `SessionStart` is never registered. The
-most common real-world cause remains the one-time trust review: Codex runs
-plugin hooks only after they are approved, so a freshly installed (or
-hook-modified) bundle sits listed-but-skipped.
+**Cause**: Codex treats a plugin-root `plugin.json` as authoritative and stops
+enumerating `hooks/hooks.json` unless the manifest declares `hooks` explicitly.
+This briefly made the portable Agent Plugins layout incompatible with plugin
+hooks. Current bundles must set
+`extensions.com.openai.hooks = "./hooks/hooks.json"` in the root manifest; an
+older bundle that omitted it can look healthy for MCP/skills while
+`SessionStart` never registers. The most common real-world cause remains the
+one-time trust review: Codex runs plugin hooks only after they are approved, so
+a freshly installed (or hook-modified) bundle sits listed-but-skipped.
 
 **Check**
 
 ```bash
 codex plugin list        # is memvault@memvault installed + enabled?
-[ ! -f <plugin>/plugin.json ] || echo "plugin-root manifest present; plugin fix required"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("extensions",{}).get("com.openai",{}).get("hooks") or "HOOKS NOT DECLARED")' \
+  ~/.codex/plugins/cache/memvault/memvault/<version>/plugin.json
 ```
 
 - Inspect the installed plugin cache: it must contain
-  `.claude-plugin/plugin.json` and `hooks/hooks.json` but **not** a
-  plugin-root `plugin.json` (see §"Hook loading" in
-  [`integrations/codex/README.md`](../integrations/codex/README.md)).
+  a root `plugin.json` that declares
+  `extensions.com.openai.hooks = "./hooks/hooks.json"`, plus
+  `hooks/hooks.json`. Keep `.claude-plugin/plugin.json` and
+  `.codex-plugin/plugin.json` as compatibility fallbacks (see §"Hook loading"
+  in [`integrations/codex/README.md`](../integrations/codex/README.md)).
 - Open Codex's hooks view (`/hooks`). The MemVault `SessionStart` and
   `Stop` entries must be listed; approve them if they are shown as untrusted.
   `codex exec --dangerously-bypass-hook-trust` can still complete the
@@ -665,8 +669,8 @@ codex plugin list        # is memvault@memvault installed + enabled?
   a newer `memvault-cli` queues `codex plugin marketplace upgrade memvault` in
   the background; the next Codex session loads the refreshed bundle. The manual
   fallback is `codex plugin marketplace upgrade memvault`, then reinstall if
-  the cache is stale. The resulting bundle ships the single
-  `.claude-plugin/plugin.json` manifest and no plugin-root `plugin.json`.
+  the cache is stale. Verify the refreshed bundle's root `plugin.json`
+  declares the explicit hook path above.
 - Approve the hooks in `/hooks`. Trust is pinned to the plugin bundle hash, so
   any later hook edit — and every MemVault version upgrade — asks again. If a
   session suddenly stops recalling or enqueuing after an upgrade, open
@@ -682,16 +686,17 @@ the MemVault icon in Codex's plugin browser, and the plugin detail page's
 **website** link is greyed out or does nothing.
 
 **Cause**: Codex reads the listing (icon, brand color, website) from the
-`interface` block of the plugin's own manifest and never from the marketplace
-index entry. That metadata used to ride on the plugin-root `plugin.json` that
-0.6.2 removed to fix hook discovery (§7.4), so 0.6.2–0.6.4 shipped without
-it and Codex fell back to the placeholder.
+`interface` block of the active plugin manifest and never from the marketplace
+index entry. The portable manifest carries it at
+`extensions.com.openai.interface`; older Codex releases read the
+`.claude-plugin` / `.codex-plugin` compatibility manifests. A bundle missing
+both falls back to the placeholder.
 
 **Check**
 
 ```bash
-python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("interface") or "MISSING")' \
-  ~/.codex/plugins/cache/memvault/memvault/<version>/.claude-plugin/plugin.json
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("extensions",{}).get("com.openai",{}).get("interface") or d.get("interface") or "MISSING")' \
+  ~/.codex/plugins/cache/memvault/memvault/<version>/plugin.json
 ```
 
 An `interface` object with `displayName`, `brandColor`, `composerIcon`,
@@ -702,10 +707,9 @@ predates the fix.
 
 - Upgrade the bundle to a release that includes the fix (0.6.5+):
   `codex plugin marketplace upgrade memvault`, then reinstall
-  `memvault@memvault` if the cache is stale. The listing lives on the single
-  `.claude-plugin/plugin.json` manifest — do **not** add a plugin-root
-  `plugin.json` to carry it, or Codex will stop enumerating `hooks/hooks.json`
-  (§7.4).
+  `memvault@memvault` if the cache is stale. Keep the listing copy in
+  `extensions.com.openai.interface` and mirror it in the compatibility
+  manifests; do not drop the explicit hook declaration while doing so (§7.4).
 
 ---
 

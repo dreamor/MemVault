@@ -585,8 +585,8 @@ else:
 # silently regresses the plugin detail page to a gray placeholder with a dead
 # "website" link. That is exactly how the icon+link were lost in 0.6.2, when
 # the plugin-root manifest that carried them was removed to fix hook
-# discovery. Keep the interface block on BOTH manifests; the check below
-# requires them to stay byte-for-byte equivalent as JSON values.
+# discovery. Keep the interface block on every manifest; the checks below
+# require the portable extension and legacy manifests to stay equivalent.
 assert claude is not None, ".claude-plugin/plugin.json is the required plugin manifest"
 interface = claude.get("interface")
 assert isinstance(interface, dict), \
@@ -615,11 +615,41 @@ for field in ("composerIcon", "logo"):
     assert os.path.isfile(os.path.join(plugin_dir, rel_path[2:])), \
         "interface.%s points at a missing file: %s" % (field, rel_path)
 
-# Codex reads .codex-plugin/plugin.json first. It must be a real file the
-# marketplace refresh can rewrite, and it must reuse the portable plugin-root
-# mcp.json instead of an absolute host path (0.7.7 shipped only a Claude-shaped
-# manifest, so Codex expanded the literal ${CLAUDE_PLUGIN_ROOT} and MCP failed
-# to start after every marketplace refresh).
+# The plugin root now carries the portable Agent Plugins manifest. It is the
+# authoritative identity/components manifest for current Codex builds, while
+# .codex-plugin/plugin.json remains the compatibility fallback for older
+# Codex releases. Keep both in sync: the fallback is still exercised by hosts
+# that predate extensions.com.openai.
+portable_manifest = os.path.join(plugin_dir, "plugin.json")
+assert os.path.isfile(portable_manifest), \
+    "plugin.json is the portable Agent Plugins manifest"
+portable = load("plugin.json", base=plugin_dir)
+assert portable.get("$schema") == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", \
+    "plugin.json must declare the Agent Plugins 1.0.0 schema"
+assert set(portable) <= {"$schema", "name", "version", "description", "author",
+                         "homepage", "repository", "license", "keywords", "extensions"}, \
+    "plugin.json has fields outside the Agent Plugins 1.0.0 schema: %s" % sorted(portable)
+assert portable.get("name") == claude["name"], \
+    "portable and Claude manifests must share the plugin name"
+assert portable.get("version") == claude["version"], \
+    "portable and Claude manifests must share the version"
+assert portable.get("description") == claude.get("description"), \
+    "portable and Claude manifests must share the description"
+openai = portable.get("extensions", {}).get("com.openai")
+assert isinstance(openai, dict), \
+    "plugin.json must expose OpenAI settings under extensions.com.openai"
+assert openai.get("hooks") == "./hooks/hooks.json", \
+    "extensions.com.openai.hooks must explicitly point at hooks/hooks.json"
+assert openai.get("interface") == interface, \
+    "portable and Claude listing metadata must stay identical"
+assert "skills" not in portable and "mcpServers" not in portable, \
+    "portable components are fixed paths; do not add legacy top-level fields"
+
+# .codex-plugin/plugin.json is now the compatibility fallback. It must remain a
+# real file the marketplace refresh can rewrite, and it must reuse the portable
+# plugin-root mcp.json instead of an absolute host path (0.7.7 shipped only a
+# Claude-shaped manifest, so Codex expanded the literal ${CLAUDE_PLUGIN_ROOT}
+# and MCP failed to start after every marketplace refresh).
 codex_manifest = os.path.join(plugin_dir, ".codex-plugin/plugin.json")
 assert os.path.isfile(codex_manifest), \
     ".codex-plugin/plugin.json is the native Codex manifest"
@@ -628,6 +658,8 @@ assert codex.get("name") == claude["name"], \
     "Codex and Claude manifests must share the plugin name"
 assert codex.get("version") == claude["version"], \
     "Codex and Claude manifests must share the version"
+assert portable.get("version") == codex["version"], \
+    "portable and Codex manifests must share the version"
 assert codex.get("skills") == "./skills/", \
     "Codex manifest must expose the bundled skills directory"
 assert codex.get("mcpServers") == "./mcp.json", \
@@ -642,17 +674,16 @@ for event in hooks["hooks"].values():
     for group in event:
         for hook in group["hooks"]:
             cmd = hook["command"]
-            assert "${CLAUDE_PLUGIN_ROOT}" in cmd, "hooks must use $CLAUDE_PLUGIN_ROOT"
+            assert "${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}" in cmd, \
+                "hooks must prefer $PLUGIN_ROOT with a Claude-compatible fallback"
             script = cmd.split("/")[-1].rstrip('"')
             assert os.path.isfile(os.path.join(plugin_dir, "hooks", script)), script
-# Codex 0.163.0-alpha.11.1 re-exposed the Codex-0.162 behavior: a
-# plugin-root plugin.json (even one with no explicit `hooks`) makes
-# Codex treat that manifest as authoritative and skip default
-# hooks/hooks.json enumeration. `.codex-plugin/plugin.json` is different:
-# that is Codex's native, discoverable manifest location. Keep the root
-# free of plugin.json.
-assert not os.path.exists(os.path.join(plugin_dir, "plugin.json")), \
-    "remove plugin.json: its presence stops Codex hook discovery"
+# Codex 0.163 stopped default hooks/hooks.json enumeration whenever a
+# plugin-root manifest was present, even without `hooks`. The portable manifest
+# therefore declares the hooks path explicitly; a default-discovery-only root
+# manifest would silently regress SessionStart recall.
+assert openai.get("hooks") == "./hooks/hooks.json", \
+    "root manifest must declare hooks explicitly (default discovery is suppressed)"
 if claude is None:
     claude_manifest = os.path.join(plugin_dir, ".claude-plugin", "plugin.json")
     assert os.path.isfile(claude_manifest), \
@@ -670,8 +701,8 @@ mcp = load(os.path.join(plugin_dir, "mcp.json"), base=plugin_dir)
 server = mcp["mcpServers"]["memvault"]
 assert server["command"] == "./bin/memvault-mcp-launcher", \
     "mcp.json must launch the bundled plugin-relative wrapper, got %r" % server["command"]
-assert server.get("cwd") in (".", "./"), \
-    "mcp.json must set cwd to the plugin root for a ./ command"
+assert server.get("cwd") == "./", \
+    "mcp.json cwd must be './' to satisfy the Agent Plugins schema"
 launcher = os.path.join(plugin_dir, "bin", "memvault-mcp-launcher")
 assert os.path.isfile(launcher), "bin/memvault-mcp-launcher is missing"
 assert os.access(launcher, os.X_OK), "bin/memvault-mcp-launcher must be executable"
@@ -845,26 +876,23 @@ if repository:
                 assert os.path.isfile(os.path.join(qw_root, "hooks", script)), \
                     "QwenWork hook command points at a missing script: %s" % script
 
-    # The shared Claude Code / Codex bundle must keep the plain
-    # ${CLAUDE_PLUGIN_ROOT} form: those hosts do inject the variable, so a
-    # fallback there would change behaviour for hosts that already work.
+    # The shared Claude Code / Codex bundle prefers Codex's documented
+    # PLUGIN_ROOT and falls back to Claude Code's CLAUDE_PLUGIN_ROOT.
     shared_hooks = load(os.path.join("plugins", "memvault", "hooks", "hooks.json"))
     for event, groups in shared_hooks.get("hooks", {}).items():
         for group in groups:
             for hook in group.get("hooks", []):
                 cmd = hook.get("command", "")
-                assert "${CLAUDE_PLUGIN_ROOT}" in cmd, \
-                    "shared hook command must stay anchored on ${CLAUDE_PLUGIN_ROOT}: %r" % cmd
-                assert ":-" not in cmd, \
-                    "shared hook command must not gain a fallback: %r" % cmd
+                assert "${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}" in cmd, \
+                    "shared hook command must prefer PLUGIN_ROOT with a Claude fallback: %r" % cmd
 
     # /memvault-doctor must not read a manifest path that still contains an
     # unexpanded ${...}: on a host that does not expose the plugin root it
     # resolves to a literal directory that does not exist.
     doctor = open(os.path.join("plugins", "memvault", "commands", "memvault-doctor.md"),
                   encoding="utf-8").read()
-    assert "is **not** set" in doctor and "`unknown`" in doctor, \
-        "doctor must handle an unset ${CLAUDE_PLUGIN_ROOT} instead of reading a literal path"
+    assert "if neither is set" in doctor and "`unknown`" in doctor, \
+        "doctor must handle an unset plugin root instead of reading a literal path"
 print("ok - manifests parse and stay consistent")
 PYEOF
 rc=$?
