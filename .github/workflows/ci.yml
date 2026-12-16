@@ -355,6 +355,7 @@ jobs:
           import tomllib
           for rel in (".claude-plugin/marketplace.json",
                       ".agents/plugins/marketplace.json",
+                      "plugins/memvault/plugin.json",
                       "plugins/memvault/.claude-plugin/plugin.json",
                       "plugins/memvault/mcp.json",
                       "plugins/memvault/mcp.qoder.json",
@@ -374,18 +375,22 @@ jobs:
           for rel in __import__("glob").glob("commands/*.toml"):
               with open(rel, "rb") as f:
                   tomllib.load(f)
-          # Codex 0.163.0-alpha.11.1 shows the decisive regression again:
-          # with a portable Agent Plugins manifest at the plugin root,
-          # Codex treats it as authoritative and does not enumerate
-          # hooks/hooks.json, even when the manifest leaves `hooks`
-          # unset. Claude Code reads .claude-plugin/plugin.json; do not
-          # ship a plugin-root plugin.json.
-          assert not os.path.exists("plugins/memvault/plugin.json"), \
-              "remove plugins/memvault/plugin.json: its presence stops Codex hook discovery"
+          # Codex 0.163 stopped default hooks/hooks.json enumeration whenever
+          # a plugin-root manifest was present, even without `hooks`. The
+          # portable manifest is now authoritative, so it must declare the
+          # hooks file explicitly and keep the legacy manifests as fallbacks.
+          portable = json.load(open("plugins/memvault/plugin.json", encoding="utf-8"))
+          assert portable["$schema"] == \
+              "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", \
+              "portable plugin manifest schema is missing"
+          assert portable["extensions"]["com.openai"]["hooks"] == "./hooks/hooks.json", \
+              "portable manifest must explicitly declare the hook file"
           assert os.path.isfile("plugins/memvault/.claude-plugin/plugin.json"), \
               "Claude-Code-compatible plugin manifest is required"
+          assert os.path.isfile("plugins/memvault/.codex-plugin/plugin.json"), \
+              "Codex compatibility manifest is required for older Codex releases"
           assert os.path.isfile("plugins/memvault/hooks/hooks.json"), \
-              "hooks/hooks.json must exist for Codex hook discovery"
+              "hooks/hooks.json must exist for the explicit hook declaration"
           print("manifests ok")
           PY
       - run: sh plugins/memvault/tests/run-tests.sh

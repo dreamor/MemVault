@@ -30,7 +30,7 @@ agent_id=$(mv_agent_id "$payload")
 
 bin=$(mv_find_cli 2>/dev/null) && [ -n "$bin" ] || bin=""
 if [ -n "$bin" ]; then
-    plugin_root=${CLAUDE_PLUGIN_ROOT:-}
+    plugin_root=${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-}}
     if [ -z "$plugin_root" ]; then
         plugin_root=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || plugin_root=""
     fi
