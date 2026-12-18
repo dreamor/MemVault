@@ -231,7 +231,7 @@ impl Deduplicator {
             // Same eligibility rule as check_duplicate: superseded,
             // pending-proposal and expired rows are not current truth and
             // must not absorb or be reported as duplicates of live content.
-            .filter(|m| is_dedup_candidate(m) && !crate::environment::is_environment_fact(m))
+            .filter(|m| is_dedup_candidate(m) && crate::environment::same_dedup_domain(m, None))
             .collect();
         let mut duplicates = Vec::new();
         struct Seen<'a> {
@@ -329,6 +329,19 @@ impl Deduplicator {
         let mut tokens: Vec<String> = Vec::new();
         let mut current = String::new();
         for (i, c) in chars.iter().enumerate() {
+            // CJK prose has no spaces. Treating a whole sentence as one token
+            // made every Chinese pair either identical or unrelated: a small
+            // paraphrase fell below the keyword threshold and went to the
+            // vector path, while reordered role facts were hidden from the
+            // ordered-token guard. One token per Han character preserves the
+            // order signal used by `ordered_similarity`.
+            if is_cjk(*c) {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+                tokens.push(c.to_string());
+                continue;
+            }
             let starts_signed_number = (*c == '-' || *c == '+')
                 && current.is_empty()
                 && chars.get(i + 1).is_some_and(|n| n.is_numeric());
@@ -458,6 +471,16 @@ impl Deduplicator {
             intersection as f32 / union as f32
         }
     }
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{2fa1f}'
+    )
 }
 
 #[cfg(test)]
@@ -763,6 +786,23 @@ mod tests {
         // identical ["timeout"] and the update was swallowed as a duplicate.
         assert!(tokens.contains(&"a".to_string()));
         assert!(tokens.contains(&"z".to_string()));
+    }
+
+    #[test]
+    fn test_tokenize_splits_cjk_into_order_preserving_characters() {
+        let tokens = Deduplicator::tokenize("张三欠李四100元");
+        assert_eq!(tokens, vec!["张", "三", "欠", "李", "四", "100", "元"]);
+
+        let reordered = Deduplicator::tokenize("李四欠张三100元");
+        let sim = Deduplicator::ordered_similarity(&tokens, &reordered);
+        assert!(sim < 0.7, "reordered CJK role facts must not dedup: {sim}");
+
+        let paraphrase = Deduplicator::tokenize("张三欠李四100元整");
+        let sim = Deduplicator::ordered_similarity(&tokens, &paraphrase);
+        assert!(
+            sim > 0.7,
+            "near-identical CJK phrasing should reach the dedup threshold: {sim}"
+        );
     }
 
     /// C4 completion: a sign directly attached to a number is part of the

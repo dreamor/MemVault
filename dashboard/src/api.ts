@@ -348,6 +348,81 @@ export async function updateMemory(id: string, patch: UpdateMemoryInput): Promis
   return toMemoryView(data);
 }
 
+export interface EvidenceWindow {
+  deliveries: number;
+  verified: number;
+  failed: number;
+  coverage: number | null;
+  pass_rate: number | null;
+}
+
+export interface AdjustedEstimate { delta_pp: number; low_pp: number | null; high_pp: number | null }
+export interface RevisionWindow {
+  verified: number; matched: number; unrated: number;
+  task_summary?: {
+    tasks: number; first_known: number; first_passed: number; closed: number; succeeded: number;
+    retries: number; timed_retries: number; retry_ms: number;
+  };
+  metrics: { timed: number; mean_ms: number | null; fingerprinted: number; repeats: number };
+}
+export interface RevisionAssessment {
+  reliability?: {
+    task_retries?: number; unidentified?: number;
+    before: RevisionWindow; after: RevisionWindow; follow_up: RevisionWindow | null;
+    adjusted: AdjustedEstimate | null; sustained: AdjustedEstimate | null; reversed: boolean;
+    advice: "keep" | "observe" | "revise" | "review_rollback"; reason: string;
+    follow_status: "pending" | "replaced" | "pause_interrupted" | "interrupted" | "insufficient" | "complete";
+  } | null;
+  replacement_id: string;
+  by_difficulty: { level: "easy" | "medium" | "hard"; before: EvidenceWindow; after: EvidenceWindow; delta_pp: number }[];
+  previous_id: string;
+  approved_at: string;
+  observation_end: string;
+  outcome: "improved" | "stable" | "regressed" | "observing" | "low_coverage" | "insufficient" | "inactive" | "incomparable" | "short_window" | "pause_interrupted" | "interrupted";
+  before: EvidenceWindow | null;
+  after: EvidenceWindow | null;
+  delta_pp: number | null;
+}
+
+export interface ActionOverview {
+  assessment?: RevisionAssessment | null;
+  revision_history?: RevisionAssessment[];
+  baseline_delta_pp?: number | null;
+  suggestions?: { kind: "duplicate" | "conflict" | "shared" | "retire"; peer_id: string | null }[];
+  revision_preview?: string | null;
+  id: string;
+  namespace: string;
+  rule: string;
+  status: "active" | "paused" | "pending" | "suspended" | "downranked" | "revision" | "superseded" | "invalid" | "expired" | "archived";
+  scope: { environment: string; task: string; required: string[]; exceptions: string[] } | null;
+  result_check: { fact: string; expected: boolean } | null;
+  evidence_kind: string | null;
+  verification: string;
+  review_signals: ("review_repeated_test_failure" | "review_pass_rate_drop")[];
+  stats: {
+    useful: number; harmful: number; reports: number;
+    evidence_30d: EvidenceWindow; evidence_7d: EvidenceWindow; evidence_previous_7d: EvidenceWindow;
+  };
+  superseded_by: string | null;
+  proposes_supersede_of: string | null;
+}
+
+export function listLearnedActions() {
+  return request<ActionOverview[]>("GET", "/api/learned-actions");
+}
+
+export function proposeActionRevision(id: string, snapshot: string) {
+  return request<{ proposal_id: string }>("POST", `/api/learned-actions/${encodeURIComponent(id)}/propose-revision`, { snapshot });
+}
+
+export function pauseAction(id: string, paused: boolean) {
+  return request("POST", `/api/learned-actions/${encodeURIComponent(id)}/pause`, { paused });
+}
+
+export function revertAction(id: string) {
+  return request("POST", `/api/memories/${encodeURIComponent(id)}/revert-approval`, {});
+}
+
 export async function approveMemory(id: string): Promise<void> {
   await request("POST", `/api/inbox/${id}/approve`, {});
 }

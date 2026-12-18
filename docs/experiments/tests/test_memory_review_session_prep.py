@@ -7,6 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from compression import zstd
+except ImportError:  # pragma: no cover - depends on interpreter version
+    zstd = None
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import memory_review_increment as mri
 import memory_review_session_prep as prep
@@ -163,6 +168,28 @@ def write_claude_rollout(path: Path) -> None:
 
 
 class CodexImportTests(unittest.TestCase):
+    @unittest.skipUnless(zstd is not None, "compression.zstd is unavailable")
+    def test_reads_zstd_compressed_rollout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "rollout-raw-session-1.jsonl"
+            write_rollout(plain)
+            compressed = plain.with_suffix(".jsonl.zst")
+            compressed.write_bytes(zstd.compress(plain.read_bytes()))
+            session = prep.read_codex_rollout(compressed)
+
+            self.assertEqual(session["session_id"], prep.read_codex_rollout(plain)["session_id"])
+            self.assertEqual(session["stratum"], "correction")
+            self.assertEqual(len(session["messages"]), 5)
+            self.assertEqual(session["source_malformed_lines"], 1)
+
+    def test_collects_plain_and_compressed_rollouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sessions"
+            write_rollout(root / "plain.jsonl")
+            (root / "compressed.jsonl.zst").write_bytes(b"placeholder")
+            files = prep.collect_rollout_files([str(root)])
+        self.assertEqual([path.name for path in files], ["compressed.jsonl.zst", "plain.jsonl"])
+
     def test_extracts_turns_redacts_and_classifies(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "rollout-raw-session-1.jsonl"

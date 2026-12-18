@@ -1,0 +1,80 @@
+.learning-tools, .learning-filters, .learning-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.learning h2 { font-size: var(--fs-title); margin-right: auto; }
+.learning input {
+  width: min(310px, 100%);
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.learning-filters { margin-top: 18px; gap: 4px; }
+.learning-filters button {
+  cursor: pointer;
+  padding: 7px 10px;
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  border-bottom: 2px solid transparent;
+}
+.learning-filters button:hover { color: var(--text); }
+.learning-filters button[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
+.learning-filters b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+.learning article {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(420px, 1fr);
+  gap: 28px;
+  border-top: 1px solid var(--border-strong);
+  padding: 22px 0;
+  overflow-wrap: anywhere;
+}
+.learning-meta, .learning p, .learning table { color: var(--text-dim); font-size: var(--fs-md); }
+.learning-meta strong { margin-right: 8px; color: var(--warn); }
+.learning-meta strong[data-status=active] { color: var(--approve); }
+.learning-meta strong:is([data-status=suspended], [data-status=invalid]), .learning [role=alert] { color: var(--reject); }
+.learning-meta strong:is([data-status=archived], [data-status=superseded]) { color: var(--text-dim); }
+.learning h3 { margin: 7px 0; font-size: var(--fs-section); font-weight: 500; white-space: pre-wrap; }
+.learning code { font-family: var(--font-mono); font-size: var(--fs-sm); }
+.learning details, .learning p { margin-top: 8px; }
+.learning summary { color: var(--accent); font-size: var(--fs-md); cursor: pointer; }
+.learning .learning-warning { color: var(--warn); }
+.revision-history { margin-block: 12px; }
+.revision-confidence { margin-block: 8px; font-size: var(--fs-sm); color: var(--text-dim); overflow-wrap: anywhere; }
+.revision-confidence b { color: var(--text); }
+.revision-history ol { list-style: none; padding: 0; }
+.revision-history li { margin: 14px 0; padding-left: 12px; border-left: 2px solid var(--border-strong); }
+.revision-history time { display: block; font-size: var(--fs-sm); color: var(--text-dim); }
+.revision-history strong { font-size: var(--fs-md); }
+.revision-history [data-trend=improved] { color: var(--approve); }
+.revision-history [data-trend=regressed] { color: var(--reject); }
+.revision-history li p { margin-top: 3px; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+.learning .learning-suggestion { border-left: 2px solid var(--accent); padding-left: 10px; margin: 12px 0; }
+.learning .learning-suggestion:is([data-kind=conflict], [data-kind=regressed]) { border-color: var(--reject); }
+.learning .learning-suggestion[data-kind=improved] { border-color: var(--approve); }
+.learning .learning-suggestion[data-kind=regressed] strong { color: var(--reject); }
+.learning .learning-suggestion[data-kind=improved] strong { color: var(--approve); }
+.learning .learning-suggestion time { display: block; color: var(--text-dim); font-size: var(--fs-sm); }
+.learning .learning-suggestion strong { color: var(--text); font-size: var(--fs-md); }
+.learning .learning-suggestion p { margin: 3px 0 8px; white-space: pre-wrap; }
+.learning-buttons:not(:empty) { margin-top: 14px; }
+.learning-buttons button { min-height: 38px; padding: 8px 18px; border-radius: var(--radius-sm); }
+.learning table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.learning th, .learning td { padding: 7px 3px; text-align: right; border-bottom: 1px solid var(--border); }
+.learning th { font-weight: 500; }
+.learning th:first-child { text-align: left; }
+.learning td { color: var(--text); }
+@media (max-width: 880px) {
+  .learning article { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .learning table { font-size: var(--fs-sm); }
+}
+@media (max-width: 520px) {
+  .learning input { order: 3; width: 100%; }
+  .learning th, .learning td { padding: 6px 2px; }
+  .learning table { font-size: var(--fs-micro); }
+}

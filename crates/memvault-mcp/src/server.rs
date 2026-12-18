@@ -489,6 +489,67 @@ fn approval_layer_note(approved: &memvault_core::models::Memory, id: &str) -> St
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProposeActionParams {
+    pub agent_id: String,
+    pub api_key: Option<String>,
+    pub project: String,
+    /// A verbatim user correction, never a generated paraphrase.
+    pub sentence: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearnedActionParams {
+    /// Optional opaque task UUID. Reuse across retries, including after a revision.
+    pub task_id: Option<String>,
+    /// Optional pre-execution task difficulty: easy, medium, hard. Omit if unknown.
+    pub difficulty: Option<String>,
+    pub agent_id: String,
+    pub api_key: Option<String>,
+    pub project: String,
+    pub environment: String,
+    pub task: String,
+    /// Independently observed flags. Unknown facts are null or omitted.
+    pub facts: std::collections::BTreeMap<String, Option<bool>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionEvidenceParams {
+    /// Explicit final outcome of the identified task, independent of the check. Omit while open.
+    pub task_success: Option<bool>,
+    /// Measured wall time of the completed command in milliseconds, if available.
+    pub duration_ms: Option<u32>,
+    pub agent_id: String,
+    pub api_key: Option<String>,
+    pub event_id: String,
+    /// command, tests, unit or integration, matching the selected evidence_kind.
+    pub kind: String,
+    /// Actual exit code; absent for interrupted or unfinished runs.
+    pub exit_code: Option<i32>,
+    /// Completed passing tests, excluding skipped tests. Omit for command.
+    pub passed: Option<u32>,
+    /// Failed tests including errors. Omit for command.
+    pub failed: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionFeedbackParams {
+    pub agent_id: String,
+    pub api_key: Option<String>,
+    pub event_id: String,
+    pub verdict: String,
+    /// Manual check for prose only: passed, failed, or unknown.
+    pub check: Option<String>,
+    /// For a result_check, supply independently observed flags instead of check. Missing means unknown.
+    pub observed: Option<std::collections::BTreeMap<String, Option<bool>>>,
+    /// For harmful failed checks only: wrong_scope or failed_validation.
+    pub cause: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SessionStartParams {
     /// ID of the agent starting the session
     #[serde(default = "default_agent_id")]
@@ -986,6 +1047,167 @@ impl MemVaultMcp {
     /// Bulk imports share the same lifetime backfill guard as ordinary writes.
     fn spawn_post_write_backfill(&self) {
         self.write_service().spawn_backfill();
+    }
+
+    #[tool(
+        description = "Propose a project rule from a verbatim user correction, e.g. 'When running test in ci with changes unless draft, always run unit tests.' Returns null if unsupported. New drafts need independent Inbox review; never approve your own proposals.",
+        annotations(
+            title = "Propose Conditional Action",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn propose_action(
+        &self,
+        Parameters(p): Parameters<ProposeActionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let proven = self.authenticate_write_tool_key_checked(&p.agent_id, p.api_key.as_deref())?;
+        let actor =
+            WriteActor::authenticated(&p.agent_id, proven, self.router.identity_recording());
+        let source = SourceAgent {
+            id: p.agent_id.clone(),
+            agent_type: "extractor".into(),
+            session_id: None,
+        };
+        let Some(draft) = memvault_core::learning::propose_action(&p.project, &p.sentence, source)
+        else {
+            return Ok(CallToolResult::success(vec![ContentBlock::text("null")]));
+        };
+        let report = self
+            .write_service()
+            .save(draft, &actor, false, FactWriteInput::default().into())
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let mut result =
+            CallToolResult::success(vec![ContentBlock::text(report.to_json().to_string())]);
+        if report.refused() {
+            result.is_error = Some(true);
+        }
+        Ok(result)
+    }
+
+    #[tool(
+        description = "Before a task, select one reviewed conditional rule using observed project, environment, task and boolean facts. Never guess missing flags. Returns null or one action with scope, downranked, stats and optional result_check. Stop on conflicting requirements. Required facts must be true and exceptions false. Review any review_signals; they are not proof of harm. Follow verification. With the opt-in Claude Cargo hook, prefix the matching cargo test --lib or --test NAME invocation with MEMVAULT_EVENT_ID=<returned event_id>. Otherwise use action_evidence when evidence_kind is set. Set same_context only for independently confirmed component matches.",
+        annotations(
+            title = "Select Learned Action",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn learned_action(
+        &self,
+        Parameters(p): Parameters<LearnedActionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate_read_tool(Some(&p.agent_id), p.api_key.as_deref())?;
+        let log = self
+            .compliance
+            .as_deref()
+            .ok_or_else(|| McpError::internal_error("compliance unavailable", None))?;
+        let state = memvault_core::learning::TaskState {
+            task_id: p.task_id,
+            difficulty: p.difficulty,
+            project: p.project,
+            environment: p.environment,
+            task: p.task,
+            facts: p.facts,
+        };
+        let action = memvault_core::learning::select_action(&self.router, log, &p.agent_id, &state)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::json!(action).to_string(),
+        )]))
+    }
+
+    #[tool(
+        description = "Submit one completed host execution summary matching learned_action.evidence_kind. Do not guess exit codes or test counts. Unknown results can be retried. This records a check, not usefulness or harm.",
+        annotations(
+            title = "Record Action Evidence",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn action_evidence(
+        &self,
+        Parameters(p): Parameters<ActionEvidenceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate_write_tool(&p.agent_id, p.api_key.as_deref())?;
+        let log = self
+            .compliance
+            .as_deref()
+            .ok_or_else(|| McpError::internal_error("compliance unavailable", None))?;
+        let report = memvault_core::learning::ExecutionReport {
+            task_success: p.task_success,
+            duration_ms: p.duration_ms,
+            kind: p.kind,
+            exit_code: p.exit_code,
+            passed: p.passed,
+            failed: p.failed,
+        };
+        let result =
+            memvault_core::learning::record_evidence(log, &p.agent_id, &p.event_id, report)
+                .await
+                .map_err(|e| match e {
+                    MemVaultError::InvalidInput(msg) => McpError::invalid_params(msg, None),
+                    other => McpError::internal_error(other.to_string(), None),
+                })?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::json!(result).to_string(),
+        )]))
+    }
+
+    #[tool(
+        description = "Report useful, harmful, neutral or insufficient_context once for the same agent and event. After recorded action_evidence omit check and observed. Otherwise use observed flags for result_check, manual check for prose. Only report cause when the rule itself caused failure. Never auto-approve revisions.",
+        annotations(
+            title = "Report Action Feedback",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn action_feedback(
+        &self,
+        Parameters(p): Parameters<ActionFeedbackParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate_write_tool(&p.agent_id, p.api_key.as_deref())?;
+        let log = self
+            .compliance
+            .as_deref()
+            .ok_or_else(|| McpError::internal_error("compliance unavailable", None))?;
+        let verdict = p
+            .verdict
+            .parse()
+            .map_err(|_| McpError::invalid_params("invalid verdict", None))?;
+        let result = memvault_core::learning::verify_feedback(
+            self.store.as_ref(),
+            log,
+            &p.agent_id,
+            &p.event_id,
+            verdict,
+            memvault_core::learning::Verification {
+                check: p.check.as_deref(),
+                observed: p.observed.as_ref(),
+            },
+            p.cause.as_deref(),
+        )
+        .await
+        .map_err(|e| match e {
+            MemVaultError::InvalidInput(msg) => McpError::invalid_params(msg, None),
+            other => McpError::internal_error(other.to_string(), None),
+        })?;
+        let text = if result.check.is_some() {
+            serde_json::json!(result).to_string()
+        } else {
+            "recorded".into()
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4426,6 +4648,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn conditional_action_requires_review_and_feedback_is_single_use() {
+        let (server, _) = build_server(true);
+        let proposal = || {
+            Parameters(ProposeActionParams {
+                agent_id: "fixture".into(),
+                api_key: None,
+                project: "studio".into(),
+                sentence:
+                    "When running label in print with barcode unless draft, always use uppercase."
+                        .into(),
+            })
+        };
+        let state = || {
+            Parameters(LearnedActionParams {
+                task_id: None,
+                difficulty: None,
+                agent_id: "fixture".into(),
+                api_key: None,
+                project: "studio".into(),
+                task: "label".into(),
+                environment: "print".into(),
+                facts: [
+                    ("barcode".to_string(), Some(true)),
+                    ("draft".to_string(), Some(false)),
+                ]
+                .into(),
+            })
+        };
+        tool_text(server.propose_action(proposal()).await);
+        let pending = server
+            .store
+            .list_pending(Some("project:studio"), 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(tool_text(server.learned_action(state()).await), "null");
+        tool_text(
+            server
+                .review_memory(Parameters(ReviewMemoryParams {
+                    agent_id: "reviewer".into(),
+                    api_key: None,
+                    action: "approve".into(),
+                    memory_id: pending[0].id.clone(),
+                    edited_content: None,
+                    edited_instruction: None,
+                }))
+                .await,
+        );
+        let selected: serde_json::Value =
+            serde_json::from_str(&tool_text(server.learned_action(state()).await)).unwrap();
+        assert_eq!(selected["memory_id"], pending[0].id);
+        let feedback = || {
+            Parameters(ActionFeedbackParams {
+                agent_id: "fixture".into(),
+                api_key: None,
+                event_id: selected["event_id"].as_str().unwrap().into(),
+                verdict: "useful".into(),
+                check: None,
+                observed: None,
+                cause: None,
+            })
+        };
+        assert_eq!(
+            tool_text(server.action_feedback(feedback()).await),
+            "recorded"
+        );
+        assert!(server.action_feedback(feedback()).await.is_err());
+        let (unavailable, _) = build_server(false);
+        assert!(unavailable.learned_action(state()).await.is_err());
+        assert!(unavailable.action_feedback(feedback()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn test_tool_extract_memories_empty() {
         let (server, _comp) = build_server(false);
         let text = tool_text(
@@ -7494,7 +7789,15 @@ mod tests {
             tools.iter().any(|t| t.name == "revert_approval"),
             "revert_approval must be advertised"
         );
-        assert_eq!(tools.len(), 23, "unexpected MCP tool count");
+        for name in [
+            "propose_action",
+            "learned_action",
+            "action_evidence",
+            "action_feedback",
+        ] {
+            assert!(tools.iter().any(|t| t.name == name));
+        }
+        assert_eq!(tools.len(), 27, "unexpected MCP tool count");
         for tool in &tools {
             let annotations = tool
                 .annotations

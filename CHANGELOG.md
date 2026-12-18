@@ -9,6 +9,190 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Learning history separates first-check results, explicitly reported final
+  task outcomes and measured retry time within each comparison window.
+  MCP and CLI evidence accept optional `task_success` for identified tasks.
+
+- Learning batches revision windows and tracks pause intervals through resume
+  and erasure. Optional task UUIDs distinguish retries from independent runs;
+  repeated or unidentified executions suppress uncertainty bounds and strong
+  recommendations without removing the observed pass-rate changes.
+
+- Dashboard Learning separates raw and difficulty-adjusted pass-rate changes,
+  shows uncertainty and days 8–28 follow-up, and offers manual review advice.
+  Execution evidence accepts optional `duration_ms` (nullable SQLite
+  `action_duration_ms`); revision cohorts also report repeated failure counts.
+
+- Dashboard Learning traces verified SQLite edit chains, compares earliest
+  and latest eligible windows directly and shows same-difficulty cohorts.
+  Optional `difficulty` on learned-action deliveries is stored in a nullable
+  `action_difficulty` column. Existing deliveries remain unclassified.
+
+- Dashboard Learning compares seven-day delivery cohorts before and after
+  verified SQLite edit approvals. Sample and coverage gates suppress premature
+  conclusions. A pass-rate drop can suggest review, never automatic rollback.
+
+- Dashboard Learning suggests duplicate consolidation, conflicting result
+  checks, shared templates and retirement review. Repeated test failures or
+  weekly pass-rate drops can produce a previewed, human-reviewed edit. No
+  automatic merging, deletion or project scope changes.
+
+- Dashboard Learning lists conditional action versions, scope, execution
+  coverage and review signals. Admins can review, pause, resume or revert an
+  approved edit. Manual pauses live in `paused_actions` in the compliance DB;
+  opening the view does not record a delivery.
+
+- Opt-in Claude plugin completion hooks correlate marked single-target Cargo
+  tests with a learned action, session and working directory. Repeated test
+  failures and weekly pass-rate drops return review signals without changing
+  effectiveness verdicts. Two nullable digest columns are added to compliance events.
+
+- `action-evidence` (CLI) and `action_evidence` (MCP) verify host execution
+  summaries separately from usefulness feedback. Learned actions report
+  execution coverage and pass rates by delivery window. The local compliance
+  database gains a nullable `action_result` column; no raw logs are stored.
+
+- Explicit English and Chinese Boolean result directives now return a
+  `result_check` and require `observed` flags on CLI/MCP feedback instead of
+  manual verification. Selection stops on contradictory visible checks and
+  exposes rolling per-snapshot feedback counts. Ordinary prose is unchanged.
+
+- CLI and MCP learned actions expose matched `scope` (including required
+  facts and exceptions) and `downranked` without echoing unrelated task facts.
+  A separate offline comparison checks Boolean constraints across two models.
+
+- The offline repair experiment now compares generic retries with a single
+  diagnostic counterexample and checks approval, rejection and recall in
+  disposable MCP vaults. Neither counterexample revision passed validation.
+
+- An offline predicate-repair probe tests generated Boolean conditions against
+  three historical regressions, companion tests and held-out truth tables.
+  No generated source is executed or applied to the working tree.
+
+- A local historical replay compares parent and fixed Git snapshots against
+  the same regression test before evaluating original and revised MCP notes.
+
+- Conditional actions now recognize bounded bilingual test reminders, return
+  verification guidance and accept optional check results. Two matching
+  harmful causes can propose a reviewed safeguard, never an automatic rewrite.
+
+- MCP now exposes `propose_action`, `learned_action` and `action_feedback`.
+  Set `MEMVAULT_LEARN_ACTIONS=1` to let Stop-hook extraction propose scoped
+  drafts from explicit English or Chinese conditional user turns.
+
+- Opt-in `learned-action` and `action-feedback` select a reviewed rule from
+  explicit task facts, then rank or suspend its exact text using verified feedback.
+  Reserved `learn:` tags keep conditional actions out of ordinary router injection.
+
+- Synthetic learning-loop tests exercise 40 in-memory review and recall cases.
+  Optional local-only probes report paired choice outcomes and compare four
+  rule formats on synthetic application, correction and abstention tasks.
+
+- Offline memory-review experiments can now reconstruct pre-session SQLite
+  versions in read-only mode and rank advisory matches with a local BGE model.
+  Historical coverage is reported separately from empty snapshots.
+
+- Offline memory-review replay now isolates each arm and session, records
+  scoped duplicate decisions before scoring, and reports safe-memory retention
+  and review burden. The dev30 replay suppressed no candidates; no production
+  behavior changed.
+
+- The 40-session v4 fresh-session holdout is documented. All 101 candidates
+  were annotated (47 A1, 54 B). B found five safe unique new memories versus
+  A1's output (gate >= 3) but failed the overgeneralization gate (14.8% versus
+  <= 5%) and the review-burden gate (10.8 versus <= 2 candidates per safe
+  unique new memory), so the production extractor and Inbox path are unchanged.
+  Both arms returned no candidates on the two negative-control sessions.
+
+- Session preparation for the offline memory-review harness now reads
+  `.jsonl.zst` Codex rollouts directly, using the standard-library zstd module,
+  the optional `zstandard` package, or the `zstd` CLI as fallbacks. Archived
+  sessions can therefore enter a fresh holdout without a separate manual
+  decompression step.
+
+- Memory-review scoring now emits an aggregate `claim_support_eval` block for
+  all answered rows and for the P0 human-reviewed subset. It records the
+  frozen thresholds, risk definition, status/risk confusion counts,
+  high-risk precision and annotation provenance without including candidate
+  text or IDs. This makes the lexical pre-filter calibration reproducible from
+  the standard `score` command.
+
+- Claim-support auditing is now sentence-level and scope-aware: it no longer
+  splits Chinese claims at commas, subtracts a leading project/environment
+  qualifier already represented by `scope`, matches path and identifier
+  components inside longer URLs/code tokens, and keeps a cross-lingual
+  `supports` bridge in review instead of treating it as independent evidence.
+  On the v3 accepted annotations this reduced `high_risk` from 13 to 3, removed
+  all eight observed P0 high-risk false positives, and raised `plausible` from
+  1 to 16 of 69 while leaving every risk item out of `plausible`. It remains a
+  review pre-filter, not an Inbox gate.
+
+- The 42 non-P0 v3 candidates were independently relabeled against the frozen
+  claim-support thresholds. All 42 candidate IDs matched the expected set,
+  27 rows ended early for a valid non-valuable/duplicate reason, and 15 rows
+  had complete evidence labels. The relabel found one risk item that the
+  lexical audit had marked `plausible`; the subsequent generic modal guard
+  moved it to `review_required`, leaving zero risk items in `plausible` across
+  the 42 complete P0-plus-holdout evaluations. The relabel also revised B's
+  model-output metrics (supported 0.625, overgeneralized 0.130, three
+  candidates per unique new valuable candidate); B still fails the production
+  gates. This is an independent label check on already-annotated rows, not a
+  fresh-session holdout.
+
+- V3 failure attribution separated the risk-enriched P0 sample from the
+  independent non-P0 sample. B had 9/15 evidence-risk rows in the priority
+  sample but 0/8 in the independent sample; the latter is too small to clear a
+  gate. The scoring report now emits `non_p0_answered` alongside
+  `all_answered` and `p0_human_reviewed`, and the offline experiment prompt is
+  version v4 with a quote-closed atomic-claim rule that forbids unstated paths,
+  contrasts, causal links, mandatory steps or assistant-plan details. The
+  production prompt is unchanged pending a fresh-session validation.
+
+- The controlled 25-session v3 memory-review replay is documented. It produced
+  69 fully grounded candidates, found 11 cross-arm semantic duplicates and 11
+  source-known claims, and confirmed that the lexical claim-support audit is a
+  review pre-filter rather than a calibrated Inbox gate.
+
+- The offline memory-review harness now has a deterministic `audit` stage
+  before annotation. It clusters paraphrased cross-candidate duplicates while
+  keeping scope variants separate, snapshots current repository docs and
+  optional `git ls-files` state for source-known/conflict checks, and flags
+  claims whose causal, universal or widened wording is not covered by their
+  authorized evidence. These are review heuristics, not entailment judges; the
+  score report exposes separate audit-clear support and Inbox-eligibility
+  metrics.
+
+- Memory-review source preparation can now collect a private snapshot of
+  current repository documentation and git-tracked path state with
+  `collect-current`. This gives the candidate audit a way to detect historical
+  claims that conflict with the current repository instead of relying only on
+  an annotator's memory.
+
+- Memory-review run metadata now records the model timeout, temperature,
+  frequency penalty, completion-token limit and JSON-mode setting. The first
+  evidence-role retest silently exhausted its 2,000-token completion budget on
+  reasoning tokens, leaving 21/50 cells empty or truncated; without these
+  fields the run was not reproducible from its output alone.
+
+- LLM extraction now requires model-proposed memories to cite a verbatim
+  User/Tool quote whenever the context contains assistant prose. Evidence
+  quotes are normalized and checked against the non-assistant portion of the
+  context; assistant-only quotes, assistant-labelled evidence sources, and
+  evidence-free candidates are dropped before they can reach the review inbox.
+  This closes the retest failure where an assistant's diagnosis (for example,
+  a claimed LF/CRLF root cause) was cited as if it were observed evidence.
+
+- The offline memory-review harness applies the same role boundary when it
+  normalizes and regrounds candidates: only a user turn or an observed
+  `tool_result` can support a memory. Assistant prose and `tool_call` turns are
+  rejected as evidence, including when a quote happens to be locatable there.
+
+- Delta-write deduplication now tokenizes CJK prose into order-preserving
+  individual characters instead of treating a whole unspaced sentence as one
+  token. Near-identical Chinese claims can reach the keyword dedup threshold,
+  while role-reordered facts such as `张三欠李四` / `李四欠张三` remain distinct
+  through the existing ordered-token guard.
+
 - The Codex bundle now ships the portable Agent Plugins 1.0.0 manifest at
   `plugins/memvault/plugin.json`. It declares the MCP transport in the root
   `mcp.json`, moves Codex listing metadata to
@@ -124,6 +308,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   after the Vite bump.
 
 ### Fixed
+
+- Claim-support auditing now detects possibility-to-actuality widening. If the
+  authorized evidence says something `can`/`may`/`could`/`可以`/`可能` happen
+  while the candidate state turns it into an actual use (`is used to`/`用于`),
+  the candidate is flagged `possibility_narrowed_to_actuality` and enters
+  `review_required`. This fixes the one real miss found by the independent
+  42-row relabel without retuning the frozen coverage thresholds.
 
 - The Obsidian plugin now pins `eslint` exactly. Its
   `eslint-plugin-obsidianmd` peer range (`>=9.19.0`) made `npm ci`

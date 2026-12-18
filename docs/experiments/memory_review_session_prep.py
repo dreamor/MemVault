@@ -21,10 +21,23 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Iterator, Sequence, TextIO
+
+try:  # Python 3.14+
+    from compression import zstd as _stdlib_zstd
+except ImportError:  # pragma: no cover - exercised on older interpreters
+    _stdlib_zstd = None
+
+try:
+    import zstandard as _zstandard
+except ImportError:  # pragma: no cover - optional fallback
+    _zstandard = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_review_increment as mri
@@ -85,6 +98,49 @@ STRONG_CORRECTION_MARKERS = (
     "instead",
 )
 STRONG_CORRECTION_RE = re.compile(r"不是.{0,16}而是")
+
+
+@contextmanager
+def _open_rollout_text(path: Path) -> Iterator[TextIO]:
+    """Open a plain or zstd-compressed rollout as UTF-8 text."""
+
+    if path.suffix != ".zst":
+        with path.open(encoding="utf-8") as stream:
+            yield stream
+        return
+
+    if _stdlib_zstd is not None:
+        with _stdlib_zstd.open(path, "rt", encoding="utf-8") as stream:
+            yield stream
+        return
+    if _zstandard is not None:
+        with _zstandard.open(path, "rt", encoding="utf-8") as stream:
+            yield stream
+        return
+
+    executable = shutil.which("zstd")
+    if executable is None:
+        raise ValueError(
+            "cannot read .jsonl.zst rollout: install Python zstandard or the zstd CLI"
+        )
+    process = subprocess.Popen(
+        [executable, "-dc", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    if process.stdout is None:  # pragma: no cover - Popen contract
+        raise ValueError("zstd did not provide a stdout stream")
+    try:
+        yield process.stdout
+    finally:
+        process.stdout.close()
+        _, stderr = process.communicate()
+        if process.returncode != 0:
+            detail = (stderr or "").strip().splitlines()
+            suffix = f": {detail[-1]}" if detail else ""
+            raise ValueError(f"zstd failed for {path}{suffix}")
 
 
 def _cap(text: str, limit: int) -> str:
@@ -259,7 +315,7 @@ def read_codex_rollout(path: Path) -> dict[str, Any]:
     scope_paths: set[str] = set()
     malformed = 0
 
-    with path.open(encoding="utf-8") as stream:
+    with _open_rollout_text(path) as stream:
         for line in stream:
             line = line.strip()
             if not line:
@@ -353,7 +409,7 @@ def read_claude_rollout(path: Path) -> dict[str, Any]:
     scope_paths: set[str] = set()
     malformed = 0
 
-    with path.open(encoding="utf-8") as stream:
+    with _open_rollout_text(path) as stream:
         for line in stream:
             line = line.strip()
             if not line:
@@ -472,12 +528,19 @@ def read_claude_rollout(path: Path) -> dict[str, Any]:
 
 def collect_rollout_files(paths: Iterable[str]) -> list[Path]:
     files: list[Path] = []
+    suffixes = (".jsonl", ".jsonl.zst")
     for raw in paths:
         path = Path(raw).expanduser()
         if path.is_file():
+            if not path.name.endswith(suffixes):
+                raise ValueError(f"unsupported session file: {raw}")
             files.append(path)
         elif path.is_dir():
-            files.extend(sorted(path.rglob("*.jsonl")))
+            files.extend(
+                candidate
+                for candidate in sorted(path.rglob("*"))
+                if candidate.is_file() and candidate.name.endswith(suffixes)
+            )
         else:
             raise ValueError(f"session path does not exist: {raw}")
     unique = {path.resolve(): path for path in files}

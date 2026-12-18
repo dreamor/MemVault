@@ -84,6 +84,42 @@ class EnrichSessionsTests(unittest.TestCase):
         self.assertEqual(enriched[0]["existing_memories"], [])
 
 
+class CurrentSourceTests(unittest.TestCase):
+    def test_collects_text_files_and_git_tracked_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            (root / "README.md").write_text("maintainers/ is tracked in git.\n", encoding="utf-8")
+            (root / "docs" / "policy.md").write_text("Deploy checks the lock.\n", encoding="utf-8")
+            (root / "image.png").write_bytes(b"not text")
+            with mock.patch.object(
+                sources.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout="maintainers/README.md\n", stderr=""
+                ),
+            ):
+                documents = sources.collect_current_sources(
+                    root,
+                    ["README.md", "docs"],
+                    git_tracked_prefixes=["maintainers"],
+                )
+        ids = {document["source_id"] for document in documents}
+        self.assertEqual(ids, {"repo:README.md", "repo:docs/policy.md", "git:tracked:maintainers"})
+        git_state = next(d for d in documents if d["source_id"] == "git:tracked:maintainers")
+        self.assertIn("Git tracks files under maintainers.", git_state["text"])
+        self.assertIn("maintainers/README.md", git_state["text"])
+
+    def test_rejects_path_escape_and_missing_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text("ok", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                sources.collect_current_sources(root, ["../outside.md"])
+            with self.assertRaises(ValueError):
+                sources.collect_current_sources(root, ["missing.md"])
+
+
 class TranscriptTests(unittest.TestCase):
     def test_prose_only_tail_is_written(self) -> None:
         item = session(

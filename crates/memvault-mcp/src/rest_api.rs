@@ -3441,6 +3441,88 @@ struct ComplianceSummaryQuery {
     limit: usize,
 }
 
+async fn list_learned_actions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiResponse<()>>)> {
+    authenticate_admin(&state, &headers)?;
+    let log = state
+        .compliance
+        .ok_or_else(|| api_error("Compliance tracking is not enabled"))?;
+    let memories = state.store.list_actions().await.map_err(http_error)?;
+    let mut rows = Vec::with_capacity(memories.len());
+    for memory in &memories {
+        rows.push(
+            memvault_core::learning::describe_action(memory, &log)
+                .await
+                .map_err(http_error)?,
+        );
+    }
+    memvault_core::learning::analyze_actions(&mut rows);
+    if let Some(store) = state.sqlite_store {
+        memvault_core::learning::assess_revisions(&store, &log, &memories, &mut rows)
+            .await
+            .map_err(http_error)?;
+    }
+    Ok(ApiResponse::success(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionRevision {
+    snapshot: String,
+}
+
+async fn propose_action_revision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ActionRevision>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiResponse<()>>)> {
+    authenticate_admin(&state, &headers)?;
+    let agent = header_str(&headers, ADMIN_AGENT_HEADER).unwrap_or(DEFAULT_ADMIN_AGENT);
+    let log = state
+        .compliance
+        .ok_or_else(|| api_error("Compliance tracking is not enabled"))?;
+    let proposal_id = memvault_core::learning::propose_revision(
+        state.store.as_ref(),
+        &log,
+        &id,
+        &body.snapshot,
+        agent,
+    )
+    .await
+    .map_err(http_error)?;
+    Ok(ApiResponse::success(
+        serde_json::json!({"proposal_id":proposal_id}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionPause {
+    paused: bool,
+}
+
+async fn pause_learned_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ActionPause>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiResponse<()>>)> {
+    authenticate_admin(&state, &headers)?;
+    let log = state
+        .compliance
+        .ok_or_else(|| api_error("Compliance tracking is not enabled"))?;
+    let memory = state.store.get(&id).await.map_err(http_error)?;
+    memvault_core::learning::set_paused(&memory, &log, body.paused)
+        .await
+        .map_err(http_error)?;
+    Ok(ApiResponse::success(
+        serde_json::json!({"paused": body.paused}),
+    ))
+}
+
 async fn get_compliance_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3658,6 +3740,15 @@ pub fn build_rest_router(
         .route("/api/stats", get(get_dashboard_stats))
         .route("/api/confirm-read", post(confirm_read))
         // Inbox review endpoints
+        .route("/api/learned-actions", get(list_learned_actions))
+        .route(
+            "/api/learned-actions/{id}/propose-revision",
+            post(propose_action_revision),
+        )
+        .route(
+            "/api/learned-actions/{id}/pause",
+            post(pause_learned_action),
+        )
         .route("/api/inbox", get(list_inbox))
         .route("/api/inbox/{id}/approve", post(approve_memory))
         .route("/api/inbox/{id}/reject", post(reject_memory))
@@ -9833,6 +9924,55 @@ verification: check the health endpoint\n";
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["ok"], false);
         assert!(body["error"].as_str().unwrap().contains("not enabled"));
+    }
+
+    #[tokio::test]
+    async fn learned_action_management_requires_admin_and_tracking() {
+        let app = spawn_app_with_admin_key("fixture-key").await;
+        let url = format!("{}/api/learned-actions", app.base);
+        for request in [
+            app.client.get(&url),
+            app.client
+                .post(format!("{url}/missing/propose-revision"))
+                .json(&serde_json::json!({"snapshot":"old"})),
+            app.client
+                .post(format!("{url}/missing/pause"))
+                .json(&serde_json::json!({"paused":true})),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let app = spawn_app(false).await;
+        let body: serde_json::Value = app
+            .client
+            .get(format!("{}/api/learned-actions", app.base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(body["error"].as_str().unwrap().contains("not enabled"));
+        let app = spawn_app(true).await;
+        let url = format!("{}/api/learned-actions", app.base);
+        let body: serde_json::Value = app
+            .client
+            .get(&url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["data"], serde_json::json!([]));
+        let response = app
+            .client
+            .post(format!("{url}/missing/pause"))
+            .json(&serde_json::json!({"paused":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

@@ -199,6 +199,8 @@ jobs:
         run: cargo build -p memvault-cli -p memvault-mcp
       - name: Run the end-to-end release check
         run: bash scripts/e2e-release-check.sh
+      - name: Replay reviewed learning in disposable SQLite vaults
+        run: python3 -B docs/experiments/memory_review_history.py
 
   coverage:
     name: Coverage gate (cargo llvm-cov)
