@@ -1,6 +1,6 @@
 # Releasing MemVault
 
-Current state: **v0.8.1 is shipped** (all 7 release-locked channels verified
+Current state: **v0.9.0 is shipped** (all 7 release-locked channels verified
 serving it: github-release, crates-io, npm-bin, homebrew, ghcr, dockerhub,
 mcp-registry). The Codex bundle now ships the portable
 `plugins/memvault/plugin.json` plus the `.claude-plugin` and `.codex-plugin`
