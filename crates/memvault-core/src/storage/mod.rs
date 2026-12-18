@@ -224,6 +224,12 @@ pub trait MemoryStore: Send + Sync {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<Memory>>;
+    /// Includes pending and retired versions for the admin learning view.
+    async fn list_actions(&self) -> Result<Vec<Memory>> {
+        Err(crate::error::MemVaultError::Storage(
+            "action listing unsupported".into(),
+        ))
+    }
     /// Enumerate exactly the membership visible through `list`, including
     /// retired, expired and pending records. Limits must be nonzero and are
     /// clamped to MAX_TOP_K. Cursors are bounded opaque tokens, never IDs or

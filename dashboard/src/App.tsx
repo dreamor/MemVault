@@ -78,7 +78,9 @@ import {
 import "./App.css";
 import { useI18n } from "./i18n";
 
-type Tab = "memories" | "episodic" | "search" | "review" | "stats" | "system" | "data" | "agents" | "settings";
+import LearningPanel from "./LearningPanel";
+
+type Tab = "learning" | "memories" | "episodic" | "search" | "review" | "stats" | "system" | "data" | "agents" | "settings";
 
 /** Trigger a browser download of in-memory content — used by Export/Backup. */
 function downloadBlob(content: Blob | string, filename: string, mimeType = "application/json") {
@@ -1411,7 +1413,7 @@ function App() {
           <h1>MemVault</h1>
         </div>
         <nav className="tabs">
-          {(["memories", "episodic", "search", "review", "stats", "system", "data", "agents", "settings"] as Tab[]).map((tabKey) => (
+          {(["memories", "episodic", "search", "review", "learning", "stats", "system", "data", "agents", "settings"] as Tab[]).map((tabKey) => (
             <button
               key={tabKey}
               className={tab === tabKey ? "active" : ""}
@@ -1423,6 +1425,7 @@ function App() {
               {tabKey === "episodic" && t("tab.episodic", { count: episodes.length })}
               {tabKey === "search" && t("tab.search")}
               {tabKey === "review" && (reviewLoaded && reviewLoadError === null ? t("tab.review", { count: pendingReview.length }) : t("tab.reviewUncounted"))}
+              {tabKey === "learning" && t("tab.learning")}
               {tabKey === "stats" && t("tab.stats")}
               {tabKey === "system" && t("tab.system")}
               {tabKey === "data" && t("tab.data")}
@@ -1738,6 +1741,7 @@ function App() {
           </div>
         )}
 
+        {tab === "learning" && <LearningPanel onChange={loadPendingReview} />}
         {tab === "review" && (
           <div className="review-panel">
             <h2 ref={reviewHeading} tabIndex={-1}>{reviewLoaded && reviewLoadError === null ? t("review.title", { count: pendingReview.length }) : t("review.titleUncounted")}</h2>

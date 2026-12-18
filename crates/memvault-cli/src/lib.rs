@@ -342,6 +342,46 @@ pub enum Commands {
     },
     /// Delete a memory by ID
     Delete { id: String },
+    /// Select one applicable reviewed action from task-state JSON (file or '-' for stdin).
+    LearnedAction {
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        state: String,
+    },
+    /// Consume an opt-in tool-completion envelope from the host.
+    ActionHook {
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        hook_input: String,
+    },
+    /// Check a host execution summary without judging whether the action helped.
+    ActionEvidence {
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        event_id: String,
+        /// JSON file or '-' for stdin: kind, exit_code, and for tests, passed and failed counts.
+        #[arg(long)]
+        report: String,
+    },
+    /// Report useful, harmful, neutral or insufficient_context for one learned action.
+    ActionFeedback {
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        event_id: String,
+        #[arg(long)]
+        verdict: String,
+        #[arg(long, value_parser = ["passed", "failed", "unknown"])]
+        check: Option<String>,
+        /// Observed result flags as JSON (file or '-' for stdin), for compiled checks only.
+        #[arg(long, conflicts_with = "check")]
+        observed: Option<String>,
+        #[arg(long, value_parser = ["wrong_scope", "failed_validation"])]
+        cause: Option<String>,
+    },
     /// Simulate session_start for an agent
     SessionStart {
         #[arg(long, default_value = "claude-desktop")]
@@ -2191,12 +2231,10 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
     let early_backend = cli
         .storage_backend_override
         .unwrap_or_else(memvault_core::storage::backend::StorageBackend::from_env);
-    if let Commands::ComplianceEnqueue {
-        hook_input,
-        session_id,
-        agent_id,
-    } = &cli.command
-    {
+    if matches!(
+        &cli.command,
+        Commands::ComplianceEnqueue { .. } | Commands::ActionHook { .. }
+    ) {
         let side_db_path = match early_backend {
             memvault_core::storage::backend::StorageBackend::Sqlite => {
                 memvault_core::env_file::resolve_db(cli.db.as_deref())
@@ -2232,13 +2270,41 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                 dir.join(".memvault-cache.db")
             }
         };
-        return enqueue_compliance_from_hook(
-            &side_db_path,
-            hook_input.as_deref(),
-            session_id.as_deref(),
+        if let Commands::ComplianceEnqueue {
+            hook_input,
+            session_id,
             agent_id,
-        )
-        .await;
+        } = &cli.command
+        {
+            return enqueue_compliance_from_hook(
+                &side_db_path,
+                hook_input.as_deref(),
+                session_id.as_deref(),
+                agent_id,
+            )
+            .await;
+        }
+        if let Commands::ActionHook {
+            agent_id,
+            hook_input,
+        } = &cli.command
+        {
+            use std::io::Read;
+            if !side_db_path.is_file()
+                || !std::env::var("MEMVAULT_HOOK_ACTION_EVIDENCE").is_ok_and(|v| v == "1")
+            {
+                return Ok(());
+            }
+            let input: Box<dyn Read> = if hook_input == "-" {
+                Box::new(std::io::stdin())
+            } else {
+                Box::new(std::fs::File::open(hook_input)?)
+            };
+            let mut payload = Vec::new();
+            input.take(1_048_577).read_to_end(&mut payload)?;
+            memvault_core::learning::capture_tool_event(&side_db_path, agent_id, &payload).await?;
+            return Ok(());
+        }
     }
 
     let sqlite_db_path = memvault_core::env_file::resolve_db(cli.db.as_deref());
@@ -2890,6 +2956,53 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             println!("Deleted: {}", id);
         }
 
+        Commands::LearnedAction { agent_id, state } => {
+            let task = serde_json::from_str(&read_input_source(&state)?)?;
+            let log = memvault_core::compliance::ComplianceStore::new(&db_path.to_string_lossy())?;
+            let action =
+                memvault_core::learning::select_action(&router, &log, &agent_id, &task).await?;
+            println!("{}", serde_json::to_string(&action)?);
+        }
+        Commands::ActionEvidence {
+            agent_id,
+            event_id,
+            report,
+        } => {
+            let report = serde_json::from_str(&read_input_source(&report)?)?;
+            let log = memvault_core::compliance::ComplianceStore::new(&db_path.to_string_lossy())?;
+            let result =
+                memvault_core::learning::record_evidence(&log, &agent_id, &event_id, report)
+                    .await?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Commands::ActionFeedback {
+            agent_id,
+            event_id,
+            verdict,
+            check,
+            observed,
+            cause,
+        } => {
+            let log = memvault_core::compliance::ComplianceStore::new(&db_path.to_string_lossy())?;
+            let observed = observed.as_deref().map(read_input_source).transpose()?;
+            let flags = observed.as_deref().map(serde_json::from_str).transpose()?;
+            let result = memvault_core::learning::verify_feedback(
+                store.as_ref(),
+                &log,
+                &agent_id,
+                &event_id,
+                verdict.parse()?,
+                memvault_core::learning::Verification {
+                    check: check.as_deref(),
+                    observed: flags.as_ref(),
+                },
+                cause.as_deref(),
+            )
+            .await?;
+            if result.check.is_some() {
+                println!("{}", serde_json::to_string(&result)?);
+            }
+        }
         Commands::SessionStart {
             agent_id,
             context,
@@ -3047,6 +3160,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             }
         }
 
+        Commands::ActionHook { .. } => unreachable!("handled before opening the backend"),
         Commands::ComplianceEnqueue {
             hook_input,
             session_id,
@@ -3224,7 +3338,35 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
             // user turn must not inherit the user's trust level. Coverage
             // counts are summed so the printed report still reflects the
             // whole input, same as before this was split by turn.
-            let (outcome, llm_stats) = extract_segments(&segments, llm.as_deref()).await;
+            let mut segments = segments;
+            let mut drafts = Vec::new();
+            if friction.is_some()
+                && std::env::var("MEMVAULT_LEARN_ACTIONS").as_deref() == Ok("1")
+                && let Some(project) = hook.as_ref().and_then(|h| h.cwd.as_deref())
+            {
+                // Consume the entire matched turn before general extraction: a second
+                // unconditional paraphrase would bypass the action's guard.
+                segments.retain(|(_, role, text)| {
+                    if *role != SourceRole::User {
+                        return true;
+                    }
+                    let source = SourceAgent {
+                        id: agent_id.clone(),
+                        agent_type: "extractor".into(),
+                        session_id: session_id.clone(),
+                    };
+                    if let Some(draft) =
+                        memvault_core::learning::propose_action(project, text, source)
+                    {
+                        drafts.push(draft);
+                        return false;
+                    }
+                    true
+                });
+            }
+            let (mut outcome, llm_stats) = extract_segments(&segments, llm.as_deref()).await;
+            outcome.coverage.input_lines += drafts.len();
+            outcome.coverage.extracted_lines += drafts.len();
             let mut extracted = outcome.memories;
             for memory in &mut extracted {
                 memvault_core::extractor::apply_environment_fact_review(memory);
@@ -3242,7 +3384,7 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     llm_stats.memories, llm_stats.turns, llm_stats.calls, llm_stats.fallbacks
                 );
             }
-            if extracted.is_empty() {
+            if extracted.is_empty() && drafts.is_empty() {
                 println!("No memories extracted.");
             } else {
                 for (i, e) in extracted.iter().enumerate() {
@@ -3262,7 +3404,13 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                         e.confidence * 100.0
                     );
                 }
-                println!("Extracted {} memories.", extracted.len());
+                for draft in &drafts {
+                    println!(
+                        "Conditional draft [{}]: {} {:?}",
+                        draft.namespace, draft.content, draft.tags
+                    );
+                }
+                println!("Extracted {} memories.", extracted.len() + drafts.len());
 
                 if save {
                     // Inbox precheck: do not create a draft for a rule that is
@@ -3285,6 +3433,20 @@ async fn run_with_extract_llm(cli: Cli, extract_llm: ExtractLlmMode) -> Result<(
                     let embedder = memvault_core::embedding::build_embedder_from_env().await;
                     let writer =
                         memvault_core::writer::MemoryWriter::new(store.clone(), embedder.clone());
+                    for mut draft in drafts {
+                        if source_precheck
+                            .as_ref()
+                            .is_some_and(|check| check.find(&draft.content).is_some())
+                        {
+                            continue;
+                        }
+                        // Even --approve cannot silently promote a newly inferred condition.
+                        draft.friction_evidence = friction
+                            .as_ref()
+                            .map(memvault_core::friction::evidence_note);
+                        let result = writer.save(draft, None, false).await?;
+                        println!("  Conditional memory: {}", result.memory().id);
+                    }
                     for e in extracted {
                         let source_match = source_precheck.as_ref().and_then(|precheck| {
                             precheck.find(&e.content).or_else(|| {

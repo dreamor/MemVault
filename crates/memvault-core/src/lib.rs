@@ -29,6 +29,7 @@ pub mod hook_envelope;
 pub mod hybrid;
 pub mod intent;
 pub mod io;
+pub mod learning;
 pub mod lenient;
 pub mod llm_extractor;
 pub mod local_server;

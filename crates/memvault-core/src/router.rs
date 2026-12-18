@@ -235,9 +235,10 @@ fn trace_selection(
 }
 
 #[derive(Clone, Copy)]
-enum SessionEffects {
+enum SessionEffects<'a> {
     Record,
     Preview,
+    Action(&'a crate::learning::TaskState),
 }
 
 pub struct MemoryRouter {
@@ -779,6 +780,23 @@ impl MemoryRouter {
         .await
     }
 
+    pub(crate) async fn action_preview(
+        &self,
+        agent: &str,
+        state: &crate::learning::TaskState,
+    ) -> Result<SessionInjection> {
+        self.select_session(
+            agent,
+            Some(&state.task),
+            Some(&state.project),
+            true,
+            true,
+            SessionEffects::Action(state),
+            None,
+        )
+        .await
+    }
+
     /// Read-only selection with explicit review gates and opt-in diagnostics.
     pub(crate) async fn session_preview_with_gates(
         &self,
@@ -845,7 +863,7 @@ impl MemoryRouter {
         project: Option<&str>,
         strict_must: bool,
         require_review: bool,
-        effects: SessionEffects,
+        effects: SessionEffects<'_>,
         mut trace: Option<&mut SessionSelectionTrace>,
     ) -> Result<SessionInjection> {
         let profile = self.get_agent_profile(agent_id);
@@ -1229,7 +1247,14 @@ impl MemoryRouter {
         let scope = crate::environment::current_scope();
         let now = Utc::now();
         results.retain(|r| {
-            if crate::environment::admits_injection(&r.memory, scope.as_deref(), now) {
+            let admitted = match effects {
+                SessionEffects::Action(state) => {
+                    state.allows(&r.memory)
+                        && crate::environment::matches_environment(&r.memory, scope.as_deref(), now)
+                }
+                _ => crate::environment::admits_injection(&r.memory, scope.as_deref(), now),
+            };
+            if admitted {
                 return true;
             }
             if !skipped.iter().any(|s| s.id == r.memory.id) {

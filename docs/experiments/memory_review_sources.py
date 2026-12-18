@@ -215,6 +215,102 @@ def enrich_sessions(
     return enriched
 
 
+TEXT_SOURCE_SUFFIXES = {
+    ".md",
+    ".txt",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".py",
+}
+
+
+def collect_current_sources(
+    root: str | Path,
+    paths: Sequence[str],
+    *,
+    git_tracked_prefixes: Sequence[str] = (),
+    max_chars_per_file: int = 200_000,
+) -> list[dict[str, Any]]:
+    """Read current repository sources for the candidate conflict audit.
+
+    The output is a private JSONL artifact consumed by
+    ``memory_review_increment.py audit --sources``. Only readable text files
+    under ``root`` are included. A ``git_tracked_prefixes`` entry adds an
+    explicit current-state document such as "maintainers/ is tracked by git",
+    which is otherwise hard to infer from file contents alone.
+    """
+
+    root_path = Path(root).resolve()
+    files: list[Path] = []
+    for raw_path in paths:
+        candidate = (root_path / raw_path).resolve()
+        if candidate == root_path or root_path in candidate.parents:
+            pass
+        else:
+            raise ValueError(f"source path escapes root: {raw_path}")
+        if candidate.is_dir():
+            files.extend(
+                path
+                for path in sorted(candidate.rglob("*"))
+                if path.is_file() and path.suffix.lower() in TEXT_SOURCE_SUFFIXES
+            )
+        elif candidate.is_file():
+            files.append(candidate)
+        else:
+            raise ValueError(f"source path does not exist: {raw_path}")
+
+    documents: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    for path in files:
+        if path in seen:
+            continue
+        seen.add(path)
+        relative = path.relative_to(root_path).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if len(text) > max_chars_per_file:
+            text = text[:max_chars_per_file] + "\n...[truncated current source]..."
+        documents.append(
+            {
+                "source_id": f"repo:{relative}",
+                "path": relative,
+                "kind": "document",
+                "project": root_path.name,
+                "text": text,
+            }
+        )
+
+    for prefix in git_tracked_prefixes:
+        result = subprocess.run(
+            ["git", "-C", str(root_path), "ls-files", "--", prefix],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise ValueError(f"git ls-files failed for {prefix}: {result.stderr.strip()}")
+        tracked = [line for line in result.stdout.splitlines() if line.strip()]
+        documents.append(
+            {
+                "source_id": f"git:tracked:{prefix}",
+                "path": prefix,
+                "kind": "git_state",
+                "project": root_path.name,
+                "text": (
+                    f"Git tracks files under {prefix}.\n" + "\n".join(tracked)
+                    if tracked
+                    else f"Git tracks no files under {prefix}."
+                ),
+            }
+        )
+    return documents
+
+
 def build_transcript_tail(
     session: dict[str, Any],
     path: str | Path,
@@ -434,6 +530,21 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect_current(args: argparse.Namespace) -> int:
+    documents = collect_current_sources(
+        args.root,
+        args.paths,
+        git_tracked_prefixes=args.git_tracked_prefix,
+        max_chars_per_file=args.max_chars_per_file,
+    )
+    write_jsonl(args.out, documents)
+    print(
+        f"wrote {len(documents)} current-source documents to {args.out}; "
+        f"{len(args.git_tracked_prefix)} git state check(s)"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -480,6 +591,27 @@ def build_parser() -> argparse.ArgumentParser:
     baseline.add_argument("--min-friction", type=int, default=0)
     baseline.add_argument("--source", default="auto")
     baseline.set_defaults(func=_cmd_baseline)
+
+    current = subparsers.add_parser(
+        "collect-current",
+        help="snapshot readable current repository sources for conflict audit",
+    )
+    current.add_argument("--root", default=".")
+    current.add_argument(
+        "--paths",
+        nargs="+",
+        default=["AGENTS.md", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "docs"],
+        help="files or directories relative to --root",
+    )
+    current.add_argument(
+        "--git-tracked-prefix",
+        action="append",
+        default=[],
+        help="add an explicit git-tracked state document for this path prefix",
+    )
+    current.add_argument("--max-chars-per-file", type=int, default=200_000)
+    current.add_argument("--out", required=True)
+    current.set_defaults(func=_cmd_collect_current)
     return parser
 
 

@@ -60,6 +60,17 @@ fn stamp_scope(memory: &mut Memory, scope: Option<&str>) {
 }
 
 pub(crate) fn same_dedup_domain(existing: &Memory, incoming: Option<&Memory>) -> bool {
+    // Delta merging must not attach a condition to ordinary prose or erase an exception.
+    let guarded = |m: &Memory| crate::learning::conditions(m).next().is_some();
+    if guarded(existing) || incoming.is_some_and(guarded) {
+        let Some(other) = incoming else { return false };
+        if existing.content != other.content
+            || existing.instruction != other.instruction
+            || !crate::learning::conditions(existing).eq(crate::learning::conditions(other))
+        {
+            return false;
+        }
+    }
     match (
         is_environment_fact(existing),
         incoming.filter(|m| is_environment_fact(m)),
@@ -73,6 +84,16 @@ pub(crate) fn same_dedup_domain(existing: &Memory, incoming: Option<&Memory>) ->
 }
 
 pub(crate) fn admits_injection(
+    memory: &Memory,
+    current_scope: Option<&str>,
+    now: DateTime<Utc>,
+) -> bool {
+    // Conditional actions require explicit task facts, absent on ordinary injection paths.
+    crate::learning::conditions(memory).next().is_none()
+        && matches_environment(memory, current_scope, now)
+}
+
+pub(crate) fn matches_environment(
     memory: &Memory,
     current_scope: Option<&str>,
     now: DateTime<Utc>,

@@ -410,6 +410,13 @@ impl ComplianceStore {
                 next_seq INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS paused_actions (memory_id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS action_pauses (
+                memory_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_action_pause_open ON action_pauses(memory_id) WHERE ended_at IS NULL;
+            CREATE INDEX IF NOT EXISTS idx_action_pause_history ON action_pauses(memory_id, started_at);
+            CREATE INDEX IF NOT EXISTS idx_action_window ON compliance_events(memory_id, created_at) WHERE inject_session_id GLOB 'learn:*';
             CREATE TABLE IF NOT EXISTS compliance_meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -522,6 +529,35 @@ impl ComplianceStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| MemVaultError::Storage(e.to_string()))?;
 
+        if !migration.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('compliance_events') WHERE name='action_result')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            migration.execute("ALTER TABLE compliance_events ADD COLUMN action_result TEXT", [])?;
+        }
+
+        for (column, kind) in [
+            ("action_binding", "TEXT"),
+            ("action_failure", "TEXT"),
+            ("action_difficulty", "TEXT"),
+            ("action_task_key", "TEXT"),
+            ("action_duration_ms", "INTEGER"),
+            ("action_task_success", "INTEGER"),
+        ] {
+            if !migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('compliance_events') WHERE name=?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )? {
+                migration.execute(
+                    &format!("ALTER TABLE compliance_events ADD COLUMN {column} {kind}"),
+                    [],
+                )?;
+            }
+        }
+
+        // Legacy current pauses have no known start. Only record time from migration onward.
+        migration.execute("INSERT OR IGNORE INTO action_pauses(memory_id, started_at) SELECT memory_id, ?1 FROM paused_actions", [Utc::now().to_rfc3339()])?;
         let has_batch_seq: bool = migration
             .prepare("SELECT name FROM pragma_table_info('compliance_events')")
             .map_err(|e| MemVaultError::Storage(e.to_string()))?
@@ -722,6 +758,27 @@ impl ComplianceStore {
         host_session_id: Option<&str>,
         rule_snapshot: Option<&str>,
     ) -> Result<String> {
+        self.record_delivery(
+            inject_session_id,
+            memory_id,
+            priority,
+            agent_id,
+            host_session_id,
+            (rule_snapshot, None, None),
+        )
+        .await
+    }
+
+    pub(crate) async fn record_delivery(
+        &self,
+        inject_session_id: &str,
+        memory_id: &str,
+        priority: &Priority,
+        agent_id: &str,
+        host_session_id: Option<&str>,
+        snapshot: (Option<&str>, Option<&str>, Option<&str>),
+    ) -> Result<String> {
+        let (rule_snapshot, difficulty, task_key) = snapshot;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let priority_str = serde_json::to_string(priority)
@@ -748,8 +805,8 @@ impl ComplianceStore {
             )
             .map_err(|e| MemVaultError::Storage(e.to_string()))?;
         tx.execute(
-            "INSERT INTO compliance_events (id, batch_seq, inject_session_id, host_session_id, memory_id, priority, status, agent_id, created_at, rule_snapshot)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9)",
+            "INSERT INTO compliance_events (id, batch_seq, inject_session_id, host_session_id, memory_id, priority, status, agent_id, created_at, rule_snapshot, action_difficulty, action_task_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 id,
                 batch_seq,
@@ -759,7 +816,8 @@ impl ComplianceStore {
                 priority_str,
                 agent_id,
                 now,
-                rule_snapshot
+                rule_snapshot,
+                difficulty, task_key
             ],
         ).map_err(|e| MemVaultError::Storage(e.to_string()))?;
         tx.commit()
@@ -1702,6 +1760,7 @@ impl ComplianceStore {
             .prepare(
                 "SELECT id, memory_id, priority FROM compliance_events
                  WHERE agent_id = ?1 AND effectiveness IS NULL AND created_at >= ?2
+                   AND inject_session_id NOT GLOB 'learn:*'
                  ORDER BY created_at DESC LIMIT ?3",
             )
             .map_err(|e| MemVaultError::Storage(e.to_string()))?;
@@ -1748,12 +1807,368 @@ impl ComplianceStore {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM compliance_events
-                 WHERE memory_id = ?1 AND effectiveness = ?2 AND effectiveness_judged_at >= ?3",
+                 WHERE memory_id = ?1 AND effectiveness = ?2 AND effectiveness_judged_at >= ?3
+                   AND inject_session_id NOT GLOB 'learn:*'",
                 rusqlite::params![memory_id, verdict, since.to_rfc3339()],
                 |row| row.get(0),
             )
             .map_err(|e| MemVaultError::Storage(e.to_string()))?;
         Ok(count as usize)
+    }
+
+    pub(crate) async fn action_paused(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .lock()
+            .await
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM paused_actions WHERE memory_id = ?1)")?
+            .query_row([id], |row| row.get(0))?)
+    }
+
+    pub(crate) async fn set_action_pause(&self, id: &str, paused: bool) -> Result<()> {
+        let sql = if paused {
+            "INSERT OR IGNORE INTO paused_actions(memory_id) VALUES (?1)"
+        } else {
+            "DELETE FROM paused_actions WHERE memory_id = ?1"
+        };
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        if tx.execute(sql, [id])? == 1 {
+            let now = Utc::now().to_rfc3339();
+            if paused {
+                tx.execute(
+                    "INSERT INTO action_pauses(memory_id, started_at) VALUES (?1, ?2)",
+                    [id, &now],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE action_pauses SET ended_at=?2 WHERE memory_id=?1 AND ended_at IS NULL",
+                    [id, &now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) async fn action_interruptions(
+        &self,
+        ids: &str,
+    ) -> Result<crate::learning::Interruptions> {
+        let conn = self.conn.lock().await;
+        let mut query = conn.prepare("SELECT memory_id, started_at, ended_at FROM action_pauses WHERE memory_id IN (SELECT value FROM json_each(?1))")?;
+        let mut rows = query.query([ids])?;
+        let mut pauses = crate::learning::Interruptions::default();
+        while let Some(row) = rows.next()? {
+            pauses.add(
+                row.get(0)?,
+                &row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?.as_deref(),
+            );
+        }
+        Ok(pauses)
+    }
+
+    /// One indexed range per half-open window. JSON avoids the SQLite parameter limit.
+    pub(crate) async fn action_cohorts(
+        &self,
+        windows: &[(&str, &str, String, String)],
+    ) -> Result<Vec<crate::learning::Cohort>> {
+        use crate::learning::EvidenceWindow;
+        let mut cohorts: Vec<_> = windows
+            .iter()
+            .map(|_| crate::learning::Cohort {
+                total: EvidenceWindow::new(0, 0, 0),
+                levels: Default::default(),
+                metrics: Default::default(),
+                summary: Default::default(),
+                verified_retries: 0,
+                identified: 0,
+            })
+            .collect();
+        if windows.is_empty() {
+            return Ok(cohorts);
+        }
+        let guard = self.conn.lock().await;
+        let conn = guard.unchecked_transaction()?;
+        let windows = serde_json::to_string(windows)?;
+        let mut query = conn.prepare(
+            "SELECT CASE WHEN split THEN action_difficulty END AS level, COUNT(*),
+             COUNT(*) FILTER (WHERE action_result IN ('passed','failed')),
+             COUNT(*) FILTER (WHERE action_result = 'failed'),
+             COUNT(action_duration_ms) FILTER (WHERE action_result IN ('passed','failed')),
+             AVG(action_duration_ms) FILTER (WHERE action_result IN ('passed','failed')),
+             COUNT(action_failure) FILTER (WHERE action_result='failed'),
+             COUNT(DISTINCT action_failure) FILTER (WHERE action_result='failed'), w.key,
+             COUNT(action_task_key) FILTER (WHERE action_result IN ('passed','failed'))
+             FROM json_each(?1) w CROSS JOIN compliance_events CROSS JOIN (SELECT 0 AS split UNION ALL SELECT 1)
+             WHERE memory_id = w.value->>0 AND rule_snapshot = w.value->>1 AND inject_session_id GLOB 'learn:*'
+             AND created_at >= w.value->>2 AND created_at < w.value->>3
+             AND (NOT split OR action_difficulty IN ('easy','medium','hard')) GROUP BY w.key, level",
+        )?;
+        let groups = query.query_map([&windows], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                EvidenceWindow::new(r.get(1)?, r.get(2)?, r.get(3)?),
+                crate::learning::ExecutionMetrics {
+                    timed: r.get(4)?,
+                    mean_ms: r.get(5)?,
+                    fingerprinted: r.get(6)?,
+                    repeats: r.get::<_, i64>(6)? - r.get::<_, i64>(7)?,
+                },
+                r.get::<_, u32>(8)? as usize,
+                r.get::<_, i64>(9)?,
+            ))
+        })?;
+        for group in groups {
+            let (level, counts, metrics, index, identified) = group?;
+            let cohort = &mut cohorts[index];
+            if let Some(level) = level {
+                cohort.levels.insert(level, counts);
+            } else {
+                cohort.total = counts;
+                cohort.metrics = metrics;
+                cohort.identified = identified;
+            }
+        }
+        drop(query);
+        // Each approval contributes three ordered windows. Keep only one task in
+        // Rust; a later, interrupted window must never change earlier counts.
+        let mut tasks = conn.prepare(
+            "SELECT w.key, action_task_key, action_result, action_task_success, action_duration_ms
+             FROM json_each(?1) w CROSS JOIN compliance_events
+             WHERE memory_id = w.value->>0 AND rule_snapshot = w.value->>1
+             AND inject_session_id GLOB 'learn:*' AND action_task_key IS NOT NULL
+             AND created_at >= w.value->>2 AND created_at < w.value->>3
+             ORDER BY w.key / 3, action_task_key, w.key, created_at, batch_seq, compliance_events.id",
+        )?;
+        let mut rows = tasks.query([&windows])?;
+        let mut key = String::new();
+        let mut previous = usize::MAX;
+        let mut verified = false;
+        let mut terminal = None;
+        while let Some(row) = rows.next()? {
+            let index = row.get::<_, u32>(0)? as usize;
+            let task = row.get::<_, String>(1)?;
+            let result = row.get::<_, Option<String>>(2)?;
+            let success = row.get::<_, Option<bool>>(3)?;
+            let cohort = &mut cohorts[index];
+            let summary = &mut cohort.summary;
+            let new_task = previous / 3 != index / 3 || key != task;
+            if new_task {
+                key = task;
+                verified = false;
+            }
+            let known = matches!(result.as_deref(), Some("passed" | "failed"));
+            if known {
+                cohort.verified_retries += i64::from(verified);
+                verified = true;
+            }
+            // Task outcomes are local to a version/window, not carried across edits.
+            if new_task || previous != index {
+                summary.tasks += 1;
+                summary.first_known += i64::from(known);
+                summary.first_passed += i64::from(result.as_deref() == Some("passed"));
+            } else {
+                summary.retries += 1;
+                if let Some(ms) = row.get::<_, Option<i64>>(4)? {
+                    summary.timed_retries += 1;
+                    summary.retry_ms += ms;
+                }
+                // A later delivery reopens the task unless explicitly closed again.
+                if let Some(passed) = terminal {
+                    summary.closed -= 1;
+                    summary.succeeded -= i64::from(passed);
+                }
+            }
+            terminal = success;
+            if let Some(passed) = success {
+                summary.closed += 1;
+                summary.succeeded += i64::from(passed);
+            }
+            previous = index;
+        }
+        drop(rows);
+        drop(tasks);
+        conn.commit()?;
+        Ok(cohorts)
+    }
+
+    pub(crate) async fn action_counts(
+        &self,
+        memory: &str,
+        snapshot: &str,
+    ) -> Result<crate::learning::ActionStats> {
+        use crate::learning::EvidenceWindow;
+        let now = Utc::now();
+        let cutoff = |days| (now - chrono::Duration::days(days)).to_rfc3339();
+        let conn = self.conn.lock().await;
+        // Verdict windows use judgment time; execution coverage uses delivery cohorts.
+        Ok(conn.prepare_cached(
+            "WITH events AS (
+                SELECT effectiveness, effectiveness_reason, action_result, action_failure, batch_seq,
+                       effectiveness_judged_at >= ?3 AS judged,
+                       created_at >= ?4 AS month, created_at >= ?5 AS week,
+                       created_at >= ?6 AND created_at < ?5 AS previous
+                FROM compliance_events WHERE memory_id = ?1 AND rule_snapshot = ?2
+                AND inject_session_id GLOB 'learn:*' AND (created_at >= ?4 OR effectiveness_judged_at >= ?3)
+             ) SELECT COUNT(*) FILTER (WHERE judged AND effectiveness = 'useful'),
+                    COUNT(*) FILTER (WHERE judged AND effectiveness = 'harmful'), COUNT(*) FILTER (WHERE judged),
+                    COUNT(*) FILTER (WHERE judged AND effectiveness_reason = 'passed'),
+                    COUNT(*) FILTER (WHERE judged AND effectiveness_reason IN ('failed','wrong_scope','failed_validation')),
+                    COUNT(*) FILTER (WHERE judged AND effectiveness_reason = 'unknown'),
+                    COUNT(*) FILTER (WHERE month), COUNT(action_result) FILTER (WHERE month),
+                    COUNT(*) FILTER (WHERE month AND action_result = 'failed'),
+                    COUNT(*) FILTER (WHERE week), COUNT(action_result) FILTER (WHERE week),
+                    COUNT(*) FILTER (WHERE week AND action_result = 'failed'),
+                    COUNT(*) FILTER (WHERE previous), COUNT(action_result) FILTER (WHERE previous),
+                    COUNT(*) FILTER (WHERE previous AND action_result = 'failed'),
+                    (SELECT COUNT(action_failure) = 2 AND COUNT(DISTINCT action_failure) = 1
+                     FROM (SELECT action_failure FROM events WHERE month AND action_result IS NOT NULL
+                           ORDER BY batch_seq DESC LIMIT 2)) FROM events")?.query_row(
+            rusqlite::params![memory, snapshot, cutoff(crate::decay::DECAY_HARMFUL_LOOKBACK_DAYS), cutoff(30), cutoff(7), cutoff(14)],
+            |row| Ok(crate::learning::ActionStats {
+                useful: row.get(0)?, harmful: row.get(1)?, reports: row.get(2)?,
+                passed: row.get(3)?, failed: row.get(4)?, unknown: row.get(5)?,
+                evidence_30d: EvidenceWindow::new(row.get(6)?, row.get(7)?, row.get(8)?),
+                evidence_7d: EvidenceWindow::new(row.get(9)?, row.get(10)?, row.get(11)?),
+                evidence_previous_7d: EvidenceWindow::new(row.get(12)?, row.get(13)?, row.get(14)?),
+                repeated_failure: row.get(15)?,
+            }),
+        )?)
+    }
+
+    pub(crate) async fn bind_action_hook(
+        &self,
+        agent: &str,
+        event: &str,
+        binding: &str,
+        snapshot: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().await;
+        let changed = conn.execute(
+            "UPDATE compliance_events SET action_binding = ?3 WHERE id = ?1 AND agent_id = ?2
+             AND rule_snapshot = ?4 AND created_at >= ?5 AND action_binding IS NULL
+             AND inject_session_id GLOB 'learn:*' AND effectiveness IS NULL AND action_result IS NULL",
+            rusqlite::params![event, agent, binding, snapshot, (Utc::now() - chrono::Duration::minutes(2)).to_rfc3339()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub(crate) async fn save_action_result(
+        &self,
+        agent: &str,
+        event: &str,
+        check: &str,
+        binding: Option<&str>,
+        failure: Option<&str>,
+        outcome: (Option<u32>, Option<bool>),
+    ) -> Result<()> {
+        let conn = self.conn.lock().await;
+        let changed = conn.execute(
+            "UPDATE compliance_events SET action_result = ?3, action_failure = ?4, action_duration_ms = ?7, action_task_success = ?8 WHERE id = ?1 AND agent_id = ?2
+             AND inject_session_id GLOB 'learn:*' AND effectiveness IS NULL AND action_result IS NULL
+             AND (?8 IS NULL OR action_task_key IS NOT NULL)
+             AND (?5 IS NULL OR (action_binding = ?5 AND created_at >= ?6))",
+            rusqlite::params![event, agent, check, failure, binding, (Utc::now() - chrono::Duration::hours(2)).to_rfc3339(), outcome.0, outcome.1],
+        )?;
+        if changed != 1 {
+            return Err(MemVaultError::InvalidInput(
+                "no action awaiting evidence for this agent and event".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn pending_action_snapshot(
+        &self,
+        agent: &str,
+        event: &str,
+    ) -> Result<(String, Option<String>)> {
+        let conn = self.conn.lock().await;
+        conn.query_row(
+            "SELECT rule_snapshot, action_result FROM compliance_events WHERE id = ?1 AND agent_id = ?2
+             AND inject_session_id GLOB 'learn:*' AND effectiveness IS NULL",
+            rusqlite::params![event, agent],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|err| match err {
+            rusqlite::Error::QueryReturnedNoRows => MemVaultError::InvalidInput(
+                "no pending learned action for this agent and event".into(),
+            ),
+            other => other.into(),
+        })
+    }
+
+    /// First explicit verdict wins. Never overwrite an unrelated session's judgment.
+    pub async fn action_feedback(
+        &self,
+        agent: &str,
+        event: &str,
+        verdict: EffectivenessVerdict,
+    ) -> Result<()> {
+        self.record_action_feedback(agent, event, verdict, None, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Count the threshold crossing in the same transaction as the verdict,
+    /// so two concurrent reports cannot both schedule an edit for one snapshot.
+    pub(crate) async fn record_action_feedback(
+        &self,
+        agent: &str,
+        event: &str,
+        verdict: EffectivenessVerdict,
+        check: Option<&str>,
+        cause: Option<&str>,
+    ) -> Result<Option<(String, String)>> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        let now = Utc::now();
+        let row = tx
+            .query_row(
+                "UPDATE compliance_events SET effectiveness = ?1, effectiveness_judged_at = ?2,
+             effectiveness_reason = ?5 WHERE id = ?3 AND agent_id = ?4
+             AND inject_session_id GLOB 'learn:*' AND effectiveness IS NULL
+             AND (action_result IS NULL OR action_result = ?6)
+             RETURNING memory_id, rule_snapshot",
+                rusqlite::params![
+                    verdict.to_string(),
+                    now.to_rfc3339(),
+                    event,
+                    agent,
+                    cause.or(check),
+                    check
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => MemVaultError::InvalidInput(
+                    "no pending learned action for this agent and event".into(),
+                ),
+                other => other.into(),
+            })?;
+        // The legacy verdict-only API cannot bypass a compiled result check.
+        if check.is_none() && crate::learning::compile_check(&row.1).is_some() {
+            return Err(MemVaultError::InvalidInput(
+                "result_check requires observed flags".into(),
+            ));
+        }
+        let repeated = if let Some(cause) = cause {
+            let since = now - chrono::Duration::days(crate::decay::DECAY_HARMFUL_LOOKBACK_DAYS);
+            tx.query_row(
+                "SELECT COUNT(*) = 2 FROM compliance_events WHERE memory_id = ?1
+                 AND rule_snapshot = ?2 AND inject_session_id GLOB 'learn:*'
+                 AND effectiveness = 'harmful' AND effectiveness_reason = ?3
+                 AND effectiveness_judged_at >= ?4",
+                rusqlite::params![row.0, row.1, cause, since.to_rfc3339()],
+                |r| r.get::<_, bool>(0),
+            )?
+        } else {
+            false
+        };
+        tx.commit()?;
+        Ok(repeated.then_some(row))
     }
 
     /// Permanently delete every `compliance_events` row for `memory_id` —
@@ -1762,13 +2177,21 @@ impl ComplianceStore {
     /// normal `delete()`/decay archive never cleans these up; this is the
     /// only path that does. Returns the number of rows removed.
     pub async fn purge_memory(&self, memory_id: &str) -> Result<usize> {
-        let conn = self.conn.lock().await;
-        let affected = conn
-            .execute(
-                "DELETE FROM compliance_events WHERE memory_id = ?1",
-                rusqlite::params![memory_id],
-            )
-            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM paused_actions WHERE memory_id = ?1",
+            [memory_id],
+        )?;
+        tx.execute(
+            "DELETE FROM action_pauses WHERE memory_id = ?1",
+            [memory_id],
+        )?;
+        let affected = tx.execute(
+            "DELETE FROM compliance_events WHERE memory_id = ?1",
+            [memory_id],
+        )?;
+        tx.commit()?;
         Ok(affected)
     }
 
@@ -1903,6 +2326,209 @@ impl ComplianceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn task_summary_uses_delivery_order_and_requires_explicit_closure() {
+        let log = ComplianceStore::new(":memory:").unwrap();
+        log.conn.lock().await.execute_batch(
+            "INSERT INTO compliance_events (id, batch_seq, inject_session_id, memory_id, priority,
+             agent_id, created_at, rule_snapshot, action_task_key, action_result, action_task_success, action_duration_ms)
+             VALUES ('a',1,'learn:a','m','normal','agent','1','rule','x',NULL,NULL,NULL),
+                    ('b',2,'learn:b','m','normal','agent','1','rule','x','passed',1,12),
+                    ('c',3,'learn:c','m','normal','agent','1','rule','x',NULL,NULL,NULL),
+                    ('d',4,'learn:d','m','normal','agent','1','rule',NULL,NULL,NULL,NULL)"
+        ).unwrap();
+        let windows = [("m", "rule", "1".into(), "2".into())];
+        let first = log.action_cohorts(&windows).await.unwrap().remove(0);
+        assert_eq!(first.verified_retries, 0);
+        let s = first.summary;
+        assert_eq!(
+            (s.tasks, s.first_known, s.closed, s.succeeded),
+            (1, 0, 0, 0)
+        );
+        assert_eq!((s.retries, s.timed_retries, s.retry_ms), (2, 1, 12));
+        assert!(
+            log.save_action_result("agent", "d", "passed", None, None, (None, Some(true)))
+                .await
+                .is_err()
+        );
+        for id in ["c", "a"] {
+            log.save_action_result("agent", id, "failed", None, None, (None, Some(false)))
+                .await
+                .unwrap();
+        }
+        let updated = log.action_cohorts(&windows).await.unwrap().remove(0);
+        assert_eq!(updated.verified_retries, 2);
+        let s = updated.summary;
+        assert_eq!(
+            (s.first_known, s.first_passed, s.closed, s.succeeded),
+            (1, 0, 1, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn revision_cohort_is_half_open_and_snapshot_bound() {
+        let log = ComplianceStore::new(":memory:").unwrap();
+        let m = crate::learning::propose_action(
+            "Studio",
+            "Next time after editing this, run integration tests.",
+            crate::models::SourceAgent {
+                id: "test".into(),
+                agent_type: "test".into(),
+                session_id: None,
+            },
+        )
+        .unwrap();
+        let start = Utc::now();
+        let end = start + chrono::Duration::days(7);
+        for (n, (at, session, text, result)) in [
+            (start, "learn:a", m.content.as_str(), Some("failed")),
+            (end, "learn:b", &m.content, Some("passed")),
+            (start, "learn:c", "stale", Some("passed")),
+            (start, "regular", &m.content, None),
+            (start, "learn:d", &m.content, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = log
+                .record_injection_with_snapshot(
+                    session,
+                    &m.id,
+                    &m.priority,
+                    &format!("agent{n}"),
+                    Some(text),
+                )
+                .await
+                .unwrap();
+            log.conn
+                .lock()
+                .await
+                .execute(
+                    "UPDATE compliance_events SET created_at=?1, action_result=?2 WHERE id=?3",
+                    rusqlite::params![at.to_rfc3339(), result, id],
+                )
+                .unwrap();
+        }
+        let mut cohorts = log
+            .action_cohorts(&[
+                (
+                    &m.id,
+                    m.injection_rule_text(),
+                    start.to_rfc3339(),
+                    end.to_rfc3339(),
+                ),
+                (
+                    &m.id,
+                    m.injection_rule_text(),
+                    end.to_rfc3339(),
+                    (end + chrono::Duration::days(1)).to_rfc3339(),
+                ),
+            ])
+            .await
+            .unwrap()
+            .into_iter();
+        let cohort = cohorts.next().unwrap().total;
+        let next = cohorts.next().unwrap().total;
+        assert_eq!((next.deliveries, next.verified, next.failed), (1, 1, 0));
+        assert_eq!(
+            (cohort.deliveries, cohort.verified, cohort.failed),
+            (2, 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn review_signals_need_matching_failures_or_sufficient_weekly_support() {
+        let store = ComplianceStore::new(":memory:").unwrap();
+        let mut stats = store.action_counts("m", "a").await.unwrap();
+        assert!(stats.review_signals().is_empty());
+        use crate::learning::EvidenceWindow;
+        stats.evidence_previous_7d = EvidenceWindow::new(4, 4, 1);
+        stats.evidence_7d = EvidenceWindow::new(4, 3, 2);
+        assert!(stats.review_signals().is_empty());
+        stats.evidence_7d = EvidenceWindow::new(4, 4, 2);
+        assert_eq!(stats.review_signals(), ["review_pass_rate_drop"]);
+        stats.evidence_7d = EvidenceWindow::new(5, 5, 2);
+        assert!(stats.review_signals().is_empty());
+        for (signature, repeated) in [
+            (Some("a"), false),
+            (Some("b"), false),
+            (Some("b"), true),
+            (None, false),
+        ] {
+            let id = store
+                .record_injection_with_snapshot(
+                    "learn:signal",
+                    "m",
+                    &Priority::Reference,
+                    "agent",
+                    Some("a"),
+                )
+                .await
+                .unwrap();
+            store
+                .save_action_result(
+                    "agent",
+                    &id,
+                    if signature.is_some() {
+                        "failed"
+                    } else {
+                        "passed"
+                    },
+                    None,
+                    signature,
+                    (None, None),
+                )
+                .await
+                .unwrap();
+            let stats = store.action_counts("m", "a").await.unwrap();
+            assert_eq!(stats.repeated_failure, repeated);
+            assert_eq!(stats.harmful, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn action_evidence_cohorts_use_delivery_time_and_exact_snapshot() {
+        let store = ComplianceStore::new(":memory:").unwrap();
+        for (days, snapshot, outcome) in [
+            (1, "a", Some("passed")),
+            (2, "a", None),
+            (9, "a", Some("failed")),
+            (22, "a", None),
+            (31, "a", Some("failed")),
+            (1, "b", Some("failed")),
+        ] {
+            let id = store
+                .record_injection_with_snapshot(
+                    "learn:window",
+                    "m",
+                    &Priority::Reference,
+                    "agent",
+                    Some(snapshot),
+                )
+                .await
+                .unwrap();
+            store
+                .conn
+                .lock()
+                .await
+                .execute(
+                    "UPDATE compliance_events SET created_at=?1, action_result=?2 WHERE id=?3",
+                    rusqlite::params![
+                        (Utc::now() - chrono::Duration::days(days)).to_rfc3339(),
+                        outcome,
+                        id
+                    ],
+                )
+                .unwrap();
+        }
+        let stats = store.action_counts("m", "a").await.unwrap();
+        assert_eq!(stats.evidence_30d.deliveries, 4);
+        assert_eq!(stats.evidence_30d.coverage, Some(0.5));
+        assert_eq!(stats.evidence_7d.pass_rate, Some(1.0));
+        assert_eq!(stats.evidence_previous_7d.pass_rate, Some(0.0));
+        assert_eq!(stats.reports, 0);
+    }
 
     #[tokio::test]
     async fn reports_distinguish_recent_coverage_from_historical_verdicts() {

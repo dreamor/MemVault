@@ -332,12 +332,16 @@ SSE features: multi-client simultaneous connections, auto-triggered embedding ba
 
 > **Note:** `--transport sse` only mounts the MCP-over-HTTP endpoint (`/mcp`) — it does **not** expose the REST API (`/api/*`). The Web Dashboard is served by the REST backend (`memvault-mcp --transport http --serve-web <dist>`), and the Obsidian plugin also uses the REST API and requires `--transport http` instead. See [docs/INSTALL.md §2.6](docs/INSTALL.md#26-rest-api-required-by-the-obsidian-plugin).
 
-### 23 MCP Tools
+### 27 MCP Tools
 
 | Tool | Description |
 |------|-------------|
 | `save_memory` | Save with auto-embedding; delta-write by default (near-dupes skip, similar merge) — `force_insert` to bypass |
 | `record_outcome` | Record a task outcome (episodic memory); failures reflect into lessons |
+| `propose_action` | Extract a conditional project rule from one explicit user sentence for Inbox review |
+| `learned_action` | Select a reviewed rule using observed task facts; returns an event ID or null |
+| `action_evidence` | Verify [execution evidence](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v54-execution-evidence) from a host exit code and test counts without judging usefulness |
+| `action_feedback` | Report one verdict per selection. After recorded evidence, omit `check` and `observed`; otherwise follow [verified action results](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results) |
 | `infer_outcome` | Classify + record a task outcome from host-provided evidence (friction counts, terminal state) instead of a raw transcript — same rule-floor-plus-optional-LLM-judge logic as the Stop hook's `outcome --infer`; built for hosts without a Claude-Code-shaped JSONL transcript (e.g. dsh/Cordis). Returns `skipped` (not an error) when nothing is inferred |
 | `import_skills` | Import skills from a Markdown SOP (headings → skills, list items → steps) |
 | `search_memory` | Hybrid (default) / keyword / semantic; semantic modes fall back to keyword when embeddings are unavailable |
@@ -417,7 +421,9 @@ Two groups are intentionally not in the table below: the host installation contr
 | `MEMVAULT_DELTA_WRITE` | Delta-write on save: dedup within the same namespace first — near-duplicates skipped, similar memories absorb the residual. `false` turns it off; per-save bypass via `--force` / `force_insert` | true |
 | `MEMVAULT_CONTEXT_NGRAM_WINDOW` | How many recent observed turns build the recency-weighted retrieval key used by proxy auto-injection | `5` |
 | `MEMVAULT_HYBRID_CANDIDATE_K` / `MEMVAULT_HYBRID_KEYWORD_ANCHORS` | Experimental hybrid-retrieval tuning: per-channel candidate count before fusion/reranking (defaults to the query `top_k`) and the number of top keyword hits reserved through reranking (default `0`). Leave unset for historical behavior | `top_k` / `0` |
+| `MEMVAULT_LEARN_ACTIONS` | Set `1` for Stop-hook conditional drafts from explicit user turns with a project cwd. Requires review. | off |
 | `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` | Minimum friction score (tool retries, rejected tool calls, mid-session corrections) a Stop-hook-triggered `extract` must reach before it saves anything. `0` disables the gate — extracts on every Stop, as before this existed | `1` |
+| `MEMVAULT_HOOK_ACTION_EVIDENCE` | Opt in to [session-bound Cargo test evidence](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v55-cargo-completion-hooks) in the Claude plugin. Requires marked commands and structured tool output with a numeric exit code. | `0` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Minimum friction score for a Stop-hook `outcome --infer` to record a `Resolved` session; `0` disables the floor (mirrors `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION`) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | Minimum LLM-judge confidence to accept its `outcome --infer` verdict over the rule floor | `0.6` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_TOOL_CALLS` / `_MIN_WORK_EVENTS` / `_MIN_TASK_CHARS` | Substance gate for a confident LLM `success`: the request must show at least one of these signals — N tool calls (default 1), N assistant work events (default 2), or an N-character task (default 40) — or the episode is not recorded. Each arm can be disabled with `0`; explicit host API outcomes are unaffected | `1` / `2` / `40` |
@@ -568,7 +574,7 @@ GUI surfaces are independent of agent installs: **Web Dashboard** (9 tabs) · **
 ┌──────────────────▼───────────────────────────────┐
 │  memvault-mcp     (rmcp 3.1.1)                    │
 │  ┌──────────────┐ ┌────────────────┐ ┌────────┐  │
-│  │  23 tools    │ │  2 Resources   │ │ SSE    │  │
+│  │  27 tools    │ │  2 Resources   │ │ SSE    │  │
 │  │   + REST API │ │  + Auto-Inject │ │ Server │  │
 │  └──────┬───────┘ └──────┬─────────┘ └────────┘  │
 │         └────────┬───────┘                        │
@@ -636,7 +642,7 @@ repeats them on macOS and Windows.
 | [SH latest-slot arbitration](docs/experiments/SH-LATEST-SLOT.md) | Deterministic official-gold single-slot A/B on 6k (73/100 selected: 219/219 vs 88/219) and 32k (62/100 selected: 186/186 vs 89/186); 43 and 31 improvements, 0 regressions, every wrong baseline answer was the older same-slot value; exploratory, not an SH benchmark or retrieval score |
 | [Judge prompt v5](docs/experiments/JUDGE-PROMPT-V5.md) | Opt-in adherence-judge scope rules validated on three human-confirmed 18-case held-out batches (0 FP / 0 FN and 0 inconsistent on the acceptance batch) plus a fourth non-regression batch with identical v4/v5 verdicts (16/16 decisive); default prompt remains v4 |
 | [Native task benchmark v2](docs/experiments/TASK-BENCH-PROTOCOL.md) | Production/diagnostic review modes, strict native response evidence, lesson origin and isolated frozen fixtures |
-| [Memory-review increment](docs/experiments/MEMORY-REVIEW-INCREMENT.md) | Offline A0/A1/B/C1/C2 harness plus private Codex/Claude rollout preparation, redaction, curation and manifest validation; tests whether corrections, execution evidence and existing-memory context add valuable memories over current extraction. No DB writes and no scored result claimed yet |
+| [Memory-review increment](docs/experiments/MEMORY-REVIEW-INCREMENT.md) | Offline A0/A1/B/C1/C2 harness plus private Codex/Claude rollout preparation, redaction, curation and manifest validation; tests whether corrections, execution evidence and existing-memory context add valuable memories over current extraction. Includes [v4.6 conditional actions and CLI examples](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v46-conditional-actions), isolated file execution, [historical regression replay](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v49-regression-replay), [bounded predicate repair](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v50-bounded-predicate-repair), [counterexample feedback](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v51-counterexample-feedback), [verified action results](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results), [Dashboard Learning](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v56-dashboard-learning), [evolution suggestions](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v57-evolution-suggestions), [revision history](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v59-revision-history), [revision reliability](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v60-revision-reliability) and [task identity and pauses](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v61-task-identity-and-pauses) |
 | [docs/RELEASING.md](docs/RELEASING.md) | Release process — what CI automates (Linux/macOS binaries, Docker image, dashboard archive, Obsidian zip) vs. manual steps (Obsidian submission — no macOS signing needed) |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | Distribution channel map — automated vs. manual channels, required credentials, MCP registries, optional channels |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |

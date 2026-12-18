@@ -242,7 +242,90 @@ fn init_connection(conn: &mut Connection) -> std::result::Result<(), rusqlite::E
     )
 }
 
+struct ApprovedEdit {
+    snapshot: String,
+    fingerprint: String,
+    at: String,
+    target: String,
+}
+
+#[derive(Default)]
+pub(crate) struct RevisionJournal {
+    edits: std::collections::HashMap<String, ApprovedEdit>,
+    pub interruptions: crate::learning::Interruptions,
+}
+
 impl SqliteStore {
+    pub(crate) fn revision_journal(&self, ids: &str) -> Result<RevisionJournal> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let mut query = conn.prepare("SELECT replacement_id, target_id, approved_at, reverted_at,
+            CASE WHEN reverted_at IS NULL THEN target_snapshot END, approved_revision FROM memory_approvals
+            WHERE (reverted_at IS NULL AND replacement_id IN (SELECT value FROM json_each(?1)))
+            OR (reverted_at IS NOT NULL AND target_id IN (SELECT value FROM json_each(?1)))")?;
+        let mut rows = query.query([ids])?;
+        let mut journal = RevisionJournal::default();
+        while let Some(row) = rows.next()? {
+            let target = row.get(1)?;
+            let at: String = row.get(2)?;
+            if let Some(end) = row.get::<_, Option<String>>(3)? {
+                journal.interruptions.add(target, &at, Some(&end));
+            } else {
+                journal.edits.insert(
+                    row.get(0)?,
+                    ApprovedEdit {
+                        target,
+                        at,
+                        snapshot: row.get(4)?,
+                        fingerprint: row.get(5)?,
+                    },
+                );
+            }
+        }
+        Ok(journal)
+    }
+
+    /// A supersede link alone does not prove an edit approval. Check both
+    /// revisions against the same journal used to authorize rollback.
+    pub(crate) fn verified_predecessor(
+        &self,
+        journal: &RevisionJournal,
+        versions: &std::collections::HashMap<&str, &Memory>,
+        new: &Memory,
+    ) -> Result<Option<(Memory, chrono::DateTime<chrono::Utc>)>> {
+        let Some(ApprovedEdit {
+            snapshot,
+            fingerprint,
+            at,
+            target,
+        }) = journal.edits.get(&new.id)
+        else {
+            return Ok(None);
+        };
+        let Some(old) = versions.get(target.as_str()) else {
+            return Ok(None);
+        };
+        let before: Memory = serde_json::from_str(snapshot)?;
+        if before.id != old.id
+            || !before.human_reviewed
+            || revision_fingerprint(new)? != *fingerprint
+            || !Self::matches_retired(&before, old, &new.id)?
+        {
+            return Ok(None);
+        }
+        Ok(at.parse().ok().map(|time| (before, time)))
+    }
+
+    fn matches_retired(before: &Memory, actual: &Memory, replacement_id: &str) -> Result<bool> {
+        let mut expected = before.clone();
+        expected.superseded_by = Some(replacement_id.to_owned());
+        expected.layer = MemoryLayer::L0;
+        crate::facts::sanitize_update(before, &mut expected);
+        Ok(revision_fingerprint(actual)? == revision_fingerprint(&expected)?)
+    }
+
     pub fn new(path: &Path) -> Result<Self> {
         let manager = SqliteConnectionManager::file(path).with_init(init_connection);
         let pool = r2d2::Pool::builder()
@@ -2660,11 +2743,7 @@ impl MemoryStore for SqliteStore {
                     "target {target_id} no longer exists; cannot restore it from the approval record"
                 ))
             })?;
-        let mut expected_retired = target_before.clone();
-        expected_retired.superseded_by = Some(replacement_id.to_string());
-        expected_retired.layer = MemoryLayer::L0;
-        crate::facts::sanitize_update(&target_before, &mut expected_retired);
-        if revision_fingerprint(&target)? != revision_fingerprint(&expected_retired)? {
+        if !Self::matches_retired(&target_before, &target, replacement_id)? {
             return Err(MemVaultError::InvalidInput(format!(
                 "target {target_id} changed after the approval; refusing to overwrite its \
                  current state"
@@ -3424,6 +3503,20 @@ impl MemoryStore for SqliteStore {
         }
 
         Ok(memories)
+    }
+
+    async fn list_actions(&self) -> Result<Vec<Memory>> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM memories WHERE EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END)
+            WHERE value GLOB 'learn:*') ORDER BY updated_at DESC, id",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_memory)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     async fn sync_page(

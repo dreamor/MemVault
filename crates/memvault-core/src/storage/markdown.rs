@@ -2313,6 +2313,10 @@ impl MemoryStore for MarkdownStore {
         self.cache.list(namespace, limit, offset).await
     }
 
+    async fn list_actions(&self) -> Result<Vec<Memory>> {
+        self.cache.list_actions().await
+    }
+
     async fn sync_page(
         &self,
         namespace: Option<&str>,

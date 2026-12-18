@@ -95,6 +95,12 @@ macro_rules! embedded_file {
 
 pub const SHARED_HOOKS: &[EmbeddedFile] = &[
     embedded_file!(
+        "action-hook.sh",
+        "plugins/memvault/hooks/action-hook.sh",
+        include_bytes!("../../assets/agents/shared/hooks/action-hook.sh"),
+        true
+    ),
+    embedded_file!(
         "lib.sh",
         "plugins/memvault/hooks/lib.sh",
         include_bytes!("../../assets/agents/shared/hooks/lib.sh"),
@@ -215,6 +221,12 @@ pub const QWENWORK_PLUGIN: &[EmbeddedFile] = &[
         "hooks/session-extract.sh",
         "integrations/qwenwork/plugin/hooks/session-extract.sh",
         include_bytes!("../../assets/agents/qwenwork/plugin/hooks/session-extract.sh"),
+        true
+    ),
+    embedded_file!(
+        "hooks/action-hook.sh",
+        "integrations/qwenwork/plugin/hooks/action-hook.sh",
+        include_bytes!("../../assets/agents/qwenwork/plugin/hooks/action-hook.sh"),
         true
     ),
     embedded_file!(

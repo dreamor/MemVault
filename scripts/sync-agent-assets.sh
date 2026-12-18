@@ -34,7 +34,7 @@ cp "$root/integrations/opencode/command/memvault-save.md" \
     "$dest/opencode/command/memvault-save.md"
 
 for script in lib.sh session-start.sh ensure-server.sh session-extract.sh \
-    session-outcome.sh session-compliance-end.sh; do
+    session-outcome.sh session-compliance-end.sh action-hook.sh; do
     cp "$root/plugins/memvault/hooks/$script" "$dest/shared/hooks/$script"
 done
 
