@@ -335,7 +335,8 @@ SSE features: multi-client simultaneous connections, auto-triggered embedding ba
 ### Reviewed learning
 
 On SQLite, propose an explicit correction with `propose_action`, review it in
-**Inbox**, then request a matching action with `learned_action`. Use **Learning**
+the **Review** tab of `memvault-cli dashboard`, then request a matching action
+with `learned_action`. Use **Learning**
 to inspect evidence, pause a version or review an edit. A command passing is
 not a usefulness verdict. Reuse one opaque `task_id` UUID across retries and
 only report `task_success` when the task is closed. Missing results stay unknown.
@@ -346,7 +347,7 @@ The default minimum friction score is 1. Automatic Cargo evidence collection
 (`MEMVAULT_HOOK_ACTION_EVIDENCE`) is a separate Claude Code opt-in.
 Explicit tool calls remain available. See [examples](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v46-conditional-actions),
 [task outcomes](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v62-task-outcomes-and-scale)
-and [upgrade and rollback](docs/RELEASING.md#native-learning-rc).
+and [upgrade and rollback](docs/RELEASING.md#native-learning-upgrade-and-rollback).
 
 ### 27 MCP Tools
 
@@ -482,7 +483,7 @@ Two groups are intentionally not in the table below: the host installation contr
 
 ## CLI Reference
 
-`save` · `outcome` · `search` · `list` · `as-of` · `init` · `review` · `delete` · `session-start` · `compliance-enqueue` · `compliance-finalize` · `resource` · `extract` · `dedup` · `decay` · `forget` · `forget-log` · `doctor` · `promote` · `backup` · `export` · `export-skill` · `import` · `import-skills` · `import-agent` · `ingest` · `confirm-read` · `backfill-embeddings` · `sync` · `reindex` · `migrate-to-markdown` · `checkpoints` · `restore` · `supersede` · `propose-edit` · `withdraw-edit` · `revert-approval` · `update` · `status` · `bench` · `eval-history` · `server start|status|stop` · `dashboard`
+`save` · `outcome` · `search` · `list` · `as-of` · `init` · `agents` · `review` · `delete` · `learned-action` · `action-hook` · `action-evidence` · `action-feedback` · `session-start` · `compliance-enqueue` · `compliance-finalize` · `resource` · `extract` · `dedup` · `decay` · `forget` · `forget-log` · `doctor` · `promote` · `backup` · `export` · `export-skill` · `import` · `import-skills` · `import-agent` · `ingest` · `confirm-read` · `backfill-embeddings` · `sync` · `reindex` · `migrate-to-markdown` · `checkpoints` · `restore` · `supersede` · `propose-edit` · `withdraw-edit` · `revert-approval` · `update` · `status` · `bench` · `eval-history` · `server start|status|stop` · `dashboard`
 
 ```bash
 memvault-cli <command> --help   # detailed usage per command
@@ -619,7 +620,7 @@ MemVault is in **beta**. The Rust core (storage / search / injection) is CI-gate
 ## Testing
 
 ```bash
-cargo test                      # ~2300 tests (full workspace)
+cargo test --workspace --all-features   # Rust unit and integration tests
 cargo clippy --all-targets      # zero warnings
 cargo fmt --all -- --check      # format check
 cargo llvm-cov --workspace --all-features   # CI gate: line ≥92% / region ≥90% / function ≥85%
@@ -658,8 +659,8 @@ repeats them on macOS and Windows.
 | [SH latest-slot arbitration](docs/experiments/SH-LATEST-SLOT.md) | Deterministic official-gold single-slot A/B on 6k (73/100 selected: 219/219 vs 88/219) and 32k (62/100 selected: 186/186 vs 89/186); 43 and 31 improvements, 0 regressions, every wrong baseline answer was the older same-slot value; exploratory, not an SH benchmark or retrieval score |
 | [Judge prompt v5](docs/experiments/JUDGE-PROMPT-V5.md) | Opt-in adherence-judge scope rules validated on three human-confirmed 18-case held-out batches (0 FP / 0 FN and 0 inconsistent on the acceptance batch) plus a fourth non-regression batch with identical v4/v5 verdicts (16/16 decisive); default prompt remains v4 |
 | [Native task benchmark v2](docs/experiments/TASK-BENCH-PROTOCOL.md) | Production/diagnostic review modes, strict native response evidence, lesson origin and isolated frozen fixtures |
-| [Memory-review increment](docs/experiments/MEMORY-REVIEW-INCREMENT.md) | Offline A0/A1/B/C1/C2 harness plus private Codex/Claude rollout preparation, redaction, curation and manifest validation; tests whether corrections, execution evidence and existing-memory context add valuable memories over current extraction. Includes [v4.6 conditional actions and CLI examples](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v46-conditional-actions), isolated file execution, [historical regression replay](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v49-regression-replay), [bounded predicate repair](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v50-bounded-predicate-repair), [counterexample feedback](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v51-counterexample-feedback), [verified action results](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results), [Dashboard Learning](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v56-dashboard-learning), [evolution suggestions](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v57-evolution-suggestions), [revision history](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v59-revision-history), [revision reliability](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v60-revision-reliability) and [task identity and pauses](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v61-task-identity-and-pauses) |
-| [docs/RELEASING.md](docs/RELEASING.md) | Release process — what CI automates (Linux/macOS binaries, Docker image, dashboard archive, Obsidian zip) vs. manual steps (Obsidian submission — no macOS signing needed) |
+| [Memory-review increment](docs/experiments/MEMORY-REVIEW-INCREMENT.md) | Offline A0/A1/B/C1/C2 harness plus private Codex/Claude rollout preparation, redaction, curation and manifest validation; tests whether corrections, execution evidence and existing-memory context add valuable memories over current extraction. Includes [v4.6 conditional actions and CLI examples](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v46-conditional-actions), isolated file execution, [historical regression replay](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v49-regression-replay), [bounded predicate repair](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v50-bounded-predicate-repair), [counterexample feedback](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v51-counterexample-feedback), [verified action results](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results), [Dashboard Learning](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v56-dashboard-learning), [evolution suggestions](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v57-evolution-suggestions), [revision history](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v59-revision-history), [revision reliability](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v60-revision-reliability) and [task identity and pauses](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v61-task-identity-and-pauses), plus [task outcomes and scale](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v62-task-outcomes-and-scale) |
+| [docs/RELEASING.md](docs/RELEASING.md) | CI releases for Linux, macOS and Windows, Dashboard, containers, crates.io, npm, Homebrew and MCP Registry. Obsidian ships separately. |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | Distribution channel map — automated vs. manual channels, required credentials, MCP registries, optional channels |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide |

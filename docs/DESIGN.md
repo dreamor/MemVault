@@ -1394,7 +1394,7 @@ The five original tools, with the parameters the server actually accepts today
 }
 ```
 
-> **Current implementation**: the MCP surface has grown to **23 tools** — on
+> **Current implementation**: the MCP surface has grown to **27 tools** — on
 > top of those five, `record_outcome` / `infer_outcome` (task outcomes and
 > lessons), `import_skills` (Markdown SOP import), `add_evidence` /
 > `get_memory_evidence` (supports / contradicts / sourced_from), `run_promote`
@@ -1403,7 +1403,23 @@ The five original tools, with the parameters the server actually accepts today
 > `run_dedup` / `run_decay` /
 > `confirm_read` / `list_inbox`, and `report_compliance` /
 > `get_compliance_report` / `get_effectiveness_report`. Full list in the root
-> README ("23 MCP Tools").
+> [README](../README.md#27-mcp-tools), including `revert_approval` and the
+> four reviewed-learning tools below.
+
+#### Reviewed project actions
+
+`propose_action` creates a pending project rule, not a directive for ordinary
+session injection. Once approved, `learned_action` evaluates the supplied task
+facts and returns a selection event or no match. `action_evidence` records
+execution results; `action_feedback` records whether that selection helped.
+Retries share a `task_id`. A passing check and a final `task_success` are
+separate observations, neither of which is a usefulness verdict.
+
+The Dashboard uses admin routes with compliance tracking enabled:
+`GET /api/learned-actions` lists versions without selecting one,
+`POST /api/learned-actions/{id}/pause` changes that version's pause state,
+and `POST /api/learned-actions/{id}/propose-revision` submits a revision for
+review. See [Learning](experiments/MEMORY-REVIEW-INCREMENT.md#v56-dashboard-learning).
 
 ### 8.5 REST client contracts
 

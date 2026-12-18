@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the bilingual CLI and MCP references, Dashboard setup, and reviewed learning upgrade and integration guides for 0.9.0.
+
 ## [0.9.0] - 2026-12-18
 
 ### Added

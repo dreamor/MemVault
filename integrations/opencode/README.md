@@ -6,7 +6,7 @@ OpenCode 2.x loads a plugin **directory** whose default export calls
 
 | Capability | Status |
 |---|---|
-| MCP (23 tools + 2 resources) | ✅ |
+| MCP (27 tools + 2 resources) | ✅ |
 | Session-start recall | ✅ hook-injected every session (`ctx.session.hook("context")`) |
 | End-of-session extraction | ✅ on `session.idle`, drafts land in the review inbox (opt-in: `MEMVAULT_HOOK_EXTRACT=1`) |
 | Slash commands | ✅ `/memvault-review`, `/memvault-save` |

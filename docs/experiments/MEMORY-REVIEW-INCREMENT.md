@@ -1098,7 +1098,8 @@ feedback persistence, replacement text, ranking, isolation and deduplication.
 
 2026-12-17: MCP can propose, select and receive feedback on conditional
 rules. These tools are explicit calls, not automatic tool execution. A host
-can also set `MEMVAULT_LEARN_ACTIONS=1` for CLI Stop-hook extraction. The
+can also set both `MEMVAULT_HOOK_EXTRACT=1` and `MEMVAULT_LEARN_ACTIONS=1`
+for CLI Stop-hook extraction. The
 existing friction threshold, transcript watermark and source precheck still
 apply. The opt-in path consumes a matching whole user turn before generic
 extraction and saves it under the hook cwd, never as an approved action.

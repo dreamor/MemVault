@@ -5,6 +5,19 @@ deployment or automation. It is intentionally narrower than the
 [CHANGELOG](../CHANGELOG.md): the changelog records what changed, while this
 page tells an operator what to change in their setup.
 
+## 0.9.0 reviewed learning
+
+Before opening an existing SQLite vault with 0.9.0, stop writers and take a
+consistent backup. Keep it separate from the migrated database. For a binary
+rollback, restore that backup to a new path with the previous binary; writes
+made after the backup will not be present. See [upgrade and rollback](RELEASING.md#native-learning-upgrade-and-rollback).
+
+No hook changes are required for ordinary recall. Automatic conditional drafts
+require both `MEMVAULT_HOOK_EXTRACT=1` and `MEMVAULT_LEARN_ACTIONS=1`.
+Unset the latter and restart the host to stop these drafts without disabling
+ordinary extraction. Existing approvals remain in effect; pause individual
+versions in **Learning**. Explicit MCP calls do not require these flags.
+
 ## 0.7.x authentication and credential scope
 
 Keyless deployments are unchanged: with no `api_key` registered in

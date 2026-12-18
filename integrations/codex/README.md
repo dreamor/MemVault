@@ -14,6 +14,20 @@ honestly:
 | End-of-session extraction | ✅ documented-compatible, trust once + opt-in — Codex runs the same `Stop` hook semantics, and `memvault-cli extract` parses Codex's `rollout.jsonl` natively (developer app-context, tool-call and UI-event rows stay out). Still gated behind `MEMVAULT_HOOK_EXTRACT=1` and the friction gate; the rollout format is officially unstable, so drift degrades to noisy drafts, never silence |
 | Rules file (`AGENTS.md`) | ✅ same as before, via `memvault-cli sync` |
 
+## Reviewed learning on SQLite
+
+Call `propose_action` with an explicit conditional instruction, approve the
+project draft in **Review**, then call `learned_action` with matching task facts.
+If it returns an event ID, use `action_evidence` for execution results and
+`action_feedback` for usefulness. A passing check alone does not mean the rule
+helped. See [examples](../../docs/experiments/MEMORY-REVIEW-INCREMENT.md#v47-agent-integration).
+
+These calls do not require hooks. For automatic drafts, set both
+`MEMVAULT_HOOK_EXTRACT=1` and `MEMVAULT_LEARN_ACTIONS=1` in the environment
+that starts Codex, restart it, and approve the Stop hook in `/hooks`. The
+project working directory and friction threshold (default 1) still apply.
+`MEMVAULT_HOOK_ACTION_EVIDENCE` is a separate Claude Code option, not a Codex requirement.
+
 ## Hook loading, trust, and the plugin manifest
 
 Current Codex builds read the portable Agent Plugins manifest at

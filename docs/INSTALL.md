@@ -6,7 +6,7 @@ Pick what you need:
 | Component | Purpose | Recommended install |
 |-----------|---------|---------------------|
 | CLI + MCP Server | command-line tooling / MCP stdio server | One-line installer, Homebrew (Apple Silicon), `cargo install`, or Docker |
-| Web Dashboard | browser management UI | Release static bundle, or build from source (requires Node.js ≥ 22.7) |
+| Web Dashboard | browser management UI | `memvault-cli dashboard` (embedded UI), release archive or source build (§3) |
 | Obsidian plugin | manage memories inside the notebook app | Community plugin directory (listed) or BRAT |
 
 ---
@@ -267,7 +267,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS),
 > The path **must** be absolute — Claude Desktop does not expand `~`.
 
 Restart Claude Desktop; under *Settings → Developer* the `memvault` server
-should list 23 tools / 2 resources.
+should list 27 tools / 2 resources.
 
 ### 2.2 Claude Code
 
@@ -567,11 +567,16 @@ backwards compatible).
 
 ## 3. Web Dashboard (optional)
 
-### 3.1 Prerequisites
+With `memvault-cli` and `memvault-mcp` installed, run `memvault-cli dashboard`
+to open the embedded UI. This starts the local backend if needed and requires
+no Node.js installation. Use **Review** for pending drafts and **Learning** for
+[reviewed project rules](../README.md#reviewed-learning).
+
+### 3.1 Prerequisites for source builds
 
 | Dependency | Version | Notes |
 |------------|---------|-------|
-| Node.js | ≥ 22.7 | frontend build (vitest 4 requirement) |
+| Node.js | 22.12+ on Node 22, Node 24.x or ≥26 | supported by the locked Vite and Vitest versions |
 
 > The backend is still `memvault-mcp`, built with Rust per §1. The Web
 > Dashboard is a purely static frontend — no desktop shell, no packaging /
@@ -601,7 +606,7 @@ Build the static bundle and serve it from the REST port via `--serve-web`
 (same origin, no CORS):
 
 ```bash
-cd dashboard && npm ci && npm run build     # output: dashboard/dist/
+(cd dashboard && npm ci && npm run build)     # output: dashboard/dist/
 ./target/release/memvault-mcp --db ~/.memvault/data.db \
   --transport http --port 3777 --serve-web ./dashboard/dist
 ```

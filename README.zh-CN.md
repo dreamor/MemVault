@@ -74,6 +74,9 @@ export PATH="$HOME/.memvault/bin:$PATH"
 # 或从 crates.io 安装:
 #   cargo install memvault-cli memvault-mcp
 
+# 打开内嵌控制台，必要时自动启动本地 REST 后端
+memvault-cli dashboard
+
 # 保存一条 MUST 级偏好(以指令形式注入,Agent 必须遵守)
 memvault-cli save --content "用户偏好 Python" --priority MUST --type preference \
   --instruction "代码用 Python,不用 Java" --tags "coding,python"
@@ -315,12 +318,24 @@ SSE 特性:多客户端同时连接、初始化时自动触发嵌入向量回填
 
 > **注意:** `--transport sse` 只挂载 MCP-over-HTTP 端点(`/mcp`),**不会**暴露 REST API(`/api/*`)。Web Dashboard 由 REST 后端托管(`memvault-mcp --transport http --serve-web <dist>`),Obsidian 插件同样走 REST API,必须改用 `--transport http`。详见 [docs/INSTALL.md §2.6](docs/INSTALL.md#26-rest-api-required-by-the-obsidian-plugin)。
 
-### 22 个 MCP 工具
+### 需要审核的经验学习
+
+使用 SQLite 时，通过 `propose_action` 提交一条明确的条件指令。在 `memvault-cli dashboard` 打开的「评审」页批准草稿后，Agent 可用 `learned_action` 按当前项目和任务事实选择规则。在「经验」页查看证据、暂停某个版本或提出修订。修订也需要审核。
+
+检查通过不代表规则有用。重试时沿用同一个不含业务信息的 `task_id`（UUID），只在任务结束时填写 `task_success`；没有结果时保留未知状态。参见[调用示例](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v47-agent-integration)、[任务结果](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v62-task-outcomes-and-scale)和[升级与回滚](docs/RELEASING.md#native-learning-upgrade-and-rollback)。
+
+显式调用不依赖钩子。自动生成草稿默认关闭，需要同时设置 `MEMVAULT_HOOK_EXTRACT=1` 和 `MEMVAULT_LEARN_ACTIONS=1`。Codex 用户还需在 `/hooks` 中授权 Stop 钩子，默认最低摩擦分为 `1`。
+
+### 27 个 MCP 工具
 
 | 工具 | 说明 |
 |------|------|
 | `save_memory` | 保存并自动生成嵌入向量;默认 delta 写入(近重复跳过、相似合并),`force_insert` 旁路 |
 | `record_outcome` | 上报任务结果(情景记忆);失败自动反思生成教训 |
+| `propose_action` | 从明确的条件指令创建待审核的项目规则草稿 |
+| `learned_action` | 根据任务事实选择已审核的规则；命中时返回事件 ID，否则返回 `null` |
+| `action_evidence` | 根据宿主提供的退出码与测试统计验证执行结果，不判定规则是否有用 |
+| `action_feedback` | 每次选择可提交一次反馈。已有执行证据时省略 `check` 和 `observed`，详见[结果验证](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results) |
 | `infer_outcome` | 依据宿主提供的证据(摩擦计数、终态)而非原始转写文本来分类并记录任务结果——与 Stop 钩子 `outcome --infer` 相同的"规则下限 + 可选 LLM 裁判"逻辑;面向没有 Claude-Code 式 JSONL 转写的宿主(如 dsh/Cordis)。无可推断结果时返回 `skipped`(非错误) |
 | `import_skills` | 从 Markdown SOP 导入技能(标题→技能,列表项→步骤) |
 | `search_memory` | 关键词 / 语义 / 混合 |
@@ -401,6 +416,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_CONTEXT_NGRAM_WINDOW` | proxy 自动注入构造"按新近度加权检索键"所用的最近观察轮数 | `5` |
 | `MEMVAULT_HYBRID_CANDIDATE_K` / `MEMVAULT_HYBRID_KEYWORD_ANCHORS` | 实验性混合检索调优:融合/重排前每路召回的候选数(默认等于查询的 `top_k`),以及重排时保留下来的关键词 top 结果数(默认 `0`)。不设置即保持历史行为 | `top_k` / `0` |
 | `MEMVAULT_LEARN_ACTIONS` | 与 `MEMVAULT_HOOK_EXTRACT=1` 同时设为 `1`，Stop hook 才会从项目中的明确条件指令生成待审核草稿。Codex 需先在 `/hooks` 中授权，默认最低摩擦分为 `1`。 | 关闭 |
+| `MEMVAULT_HOOK_ACTION_EVIDENCE` | Claude Code 独立选项，仅采集显式标记的 Cargo 测试证据，不自动判定规则是否有用。 | 关闭 |
 | `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` | Stop hook 触发的 `extract` 落库所需的最低摩擦分(工具重试出错 / 拒绝工具调用 / 会话中纠正);设为 `0` 关闭门控,退回"每次 Stop 都抽取"的旧行为 | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_FRICTION` | Stop hook 的 `outcome --infer` 记录 `Resolved` 所需的最低摩擦分;`0` 关闭该下限(与 `MEMVAULT_HOOK_EXTRACT_MIN_FRICTION` 同构) | `1` |
 | `MEMVAULT_HOOK_OUTCOME_MIN_CONFIDENCE` | 接受 LLM 判定(而非规则下限)所需的 `outcome --infer` 最低置信度 | `0.6` |
@@ -416,7 +432,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_AGENT_API_KEY` | 由 `MEMVAULT_AGENT_ID` 指定的单一 agent 的通用回退凭证;绝不能用于其他调用方提供的 id | — |
 | `MEMVAULT_CORROBORATION_GATE` | 可选的 MUST 信任门槛:一条 MUST 记忆被足够多不同的已验证 Agent 独立印证（见下一项）即视为可信,即使未经人工审核。`true` 开启——默认关闭,不开启则 `is_trusted` 行为不变 | false |
 | `MEMVAULT_CORROBORATION_MIN_AGENTS` | 上述印证门槛所需的最少不同已验证 Agent 数 | `2` |
-| `MEMVAULT_INJECT_REQUIRE_REVIEW` | 注入门禁,**默认开启**:任何 AI 抽取、未经人工审核的记忆都从注入结果中整条剔除——不限优先级——覆盖 CLI/MCP 正文、MCP `[MORE - 摘要]` 溢出摘要、REST `/api/session` 与代理确定性快速路径,并记录 `unreviewed-gated` 跳过原因供审计。未审核草稿留在 review inbox,仍可用 `search_memory` 检索,人工审核通过后才会进入新会话。仅在刻意使用未审核/实验性记忆库时设为 `0`,此时未审核条目回退到 `[未审核]` 参考数据块 | true |
+| `MEMVAULT_INJECT_REQUIRE_REVIEW` | 注入门禁,**默认开启**:任何 AI 抽取、未经人工审核的记忆都从注入结果中整条剔除——不限优先级——覆盖 CLI/MCP 正文、MCP `[MORE - 摘要]` 溢出摘要、REST `/api/session` 与代理确定性快速路径,并记录 `unreviewed-gated` 跳过原因供审计。未审核草稿留在 review inbox,仍可用 `search_memory` 检索,人工审核通过后才会进入新会话。仅在刻意使用未审核/实验性记忆库时设�� `0`,此时未审核条目回退到 `[未审核]` 参考数据块 | true |
 | `MEMVAULT_INJECT_REQUIRE_REVIEW_FOR_MUST` | 旧的"仅 MUST"渲染门禁,保留兼容,并在上面总门禁关闭时作纵深防御:当 `MEMVAULT_INJECT_REQUIRE_REVIEW=0` 时,设为 `true` 仍会把未审核 MUST 记忆整条剔除,而不是渲染成 `[未审核]` 参考数据(`unreviewed-must-gated` 跳过原因) | false |
 | `MEMVAULT_DB_POOL_SIZE` | SQLite 连接池大小 | `5` |
 | `MEMVAULT_CORS_ORIGIN` | REST 允许的 CORS 来源(逗号分隔;未设置仅本机) | (仅本机) |
@@ -444,7 +460,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 
 ## CLI 命令
 
-`save` · `outcome` · `search` · `list` · `as-of` · `init` · `review` · `delete` · `session-start` · `compliance-enqueue` · `compliance-finalize` · `resource` · `extract` · `dedup` · `decay` · `forget` · `forget-log` · `doctor` · `promote` · `backup` · `export` · `export-skill` · `import` · `import-skills` · `import-agent` · `ingest` · `confirm-read` · `backfill-embeddings` · `sync` · `reindex` · `migrate-to-markdown` · `checkpoints` · `restore` · `supersede` · `propose-edit` · `withdraw-edit` · `revert-approval` · `update` · `status` · `bench` · `eval-history` · `server start|status|stop` · `dashboard`
+`save` · `outcome` · `search` · `list` · `as-of` · `init` · `agents` · `review` · `delete` · `learned-action` · `action-hook` · `action-evidence` · `action-feedback` · `session-start` · `compliance-enqueue` · `compliance-finalize` · `resource` · `extract` · `dedup` · `decay` · `forget` · `forget-log` · `doctor` · `promote` · `backup` · `export` · `export-skill` · `import` · `import-skills` · `import-agent` · `ingest` · `confirm-read` · `backfill-embeddings` · `sync` · `reindex` · `migrate-to-markdown` · `checkpoints` · `restore` · `supersede` · `propose-edit` · `withdraw-edit` · `revert-approval` · `update` · `status` · `bench` · `eval-history` · `server start|status|stop` · `dashboard`
 
 ```bash
 memvault-cli <命令> --help   # 每个命令的详细用法
@@ -532,7 +548,7 @@ MemVault 为大多数 agent 提供了原生适配器——共享同一个记忆�
 
 其它任何说 MCP 的客户端(不论国内国外、IDE 插件还是命令行 harness)都可以用下方标准 stdio 配置零改动接入——未逐一验证过,欢迎提 PR 补充已验证的条目。
 
-GUI 面与 agent 安装相互独立:**Web Dashboard**(9 个标签页) · **Obsidian 插件**(α —— Vault 同步 + 查看/搜索/选区捕获) · **MCP Proxy**(把记忆透明注入任意上游服务器的响应)。
+GUI 面与 agent 安装相互独立:**Web Dashboard**(10 个标签页，含「经验」) · **Obsidian 插件**(α —— Vault 同步 + 查看/搜索/选区捕获) · **MCP Proxy**(把记忆透明注入任意上游服务器的响应)。
 
 ---
 
@@ -549,7 +565,7 @@ GUI 面与 agent 安装相互独立:**Web Dashboard**(9 个标签页) · **Obsid
 ┌──────────────────▼───────────────────────────────┐
 │  memvault-mcp     (rmcp 3.1.1)                    │
 │  ┌──────────────┐ ┌────────────────┐ ┌────────┐  │
-│  │  22 个工具    │  │  2 个资源      │ │ SSE    │  │
+│  │  27 个工具    │  │  2 个资源      │ │ SSE    │  │
 │  │   + REST API │ │  + 自动注入     │ │ Server │  │
 │  └──────┬───────┘ └──────┬─────────┘ └────────┘  │
 │         └────────┬───────┘                        │
@@ -578,7 +594,7 @@ MemVault 处于 **beta** 阶段。Rust 核心(存储 / 检索 / 注入)受 CI �
 ## 测试
 
 ```bash
-cargo test                      # 约 1930 个测试(全 workspace)
+cargo test --workspace --all-features   # Rust 单元与集成测试
 cargo clippy --all-targets      # 零告警
 cargo fmt --all -- --check      # 格式检查
 cargo llvm-cov --workspace --all-features   # CI 门禁:line ≥92% / region ≥90% / function ≥85%
@@ -602,8 +618,10 @@ python3 docs/experiments/beam_adherence.py --dry-run --with-server   # 基准 ha
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | 部署 / 健康检查 / 回滚手册 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 症状 → 原因 → 解决 排查指南 |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | 升级说明:鉴权范围、session 端点与方法、priority→layer 变化、0.6.x CLI 命令改名 |
-| [docs/experiments/](docs/experiments/README.md) | 两类证据。**假设验证**(H1–H7,2026-08-11 → 2026-08-27,全部 CONFIRMED)+ 运行时 plumbing 回归(2026-08-28)——验证 MemVault 自己的设计假设,用手写场景。**外部基准 harness**([`beam_adherence.py`](docs/experiments/beam_adherence.py),2026-11)——BEAM 指令/偏好遵循,是唯一能度量「注入的规则是否**被遵守**」的公开维度;已完成管线验证,尚无评分运行 |
-| [docs/RELEASING.md](docs/RELEASING.md) | 发布流程——CI 自动化范围(Linux/macOS 二进制、Docker 镜像、Dashboard 归档、Obsidian zip)vs. 需要手动完成的步骤(Obsidian 插件提交——无需 macOS 签名) |
+| [实验与基准](docs/experiments/README.md) | H1–H7 历史验收、运行时回归、BEAM 指令注入与 MAB 冲突召回。历史实验结果不代表当前版本的端到端任务表现。 |
+| [经验学习实验](docs/experiments/MEMORY-REVIEW-INCREMENT.md) | 条件规则、执行证据、修订历史、暂停、任务结果与规模验证。 |
+| [任务基准](docs/experiments/TASK-BENCH-PROTOCOL.md) | 评审模式、证据要求和隔离测试样本。另见[多跳仲裁](docs/experiments/MH-ANSWER-ARBITRATION.md)、[单跳仲裁](docs/experiments/SH-LATEST-SLOT.md)和[评判提示词](docs/experiments/JUDGE-PROMPT-V5.md)。 |
+| [docs/RELEASING.md](docs/RELEASING.md) | Linux、macOS、Windows、Dashboard、容器镜像、crates.io、npm、Homebrew 和 MCP Registry 的 CI 发布流程；Obsidian 单独发布。 |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | 分发渠道全景——自动化 vs. 手动渠道、所需凭据、MCP 注册表、可选渠道 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南 |
