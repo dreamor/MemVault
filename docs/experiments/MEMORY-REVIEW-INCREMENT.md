@@ -949,19 +949,11 @@ experiment scope tuple, so historical matches are advisory only; only the
 v4.2 within-batch rule can suppress. Top three hits at cosine >=0.80 get
 review hints, not entailment labels. The private report omits bodies and vectors.
 
-```bash
-cargo build --locked --offline -p memvault-core --example review_embed
-P="$HOME/.memvault/experiments/memory-review/v41-20261216"
-MODEL="$HOME/.memvault/models/models--Xenova--bge-small-zh-v1.5/snapshots/75c43b069aac4d136ba6bc1122f995fedcfd2781"
-python3 -B docs/experiments/memory_review_history.py \
-  --db ~/.memvault/data.db --sessions "$P/v41-dev30-sessions.jsonl" \
-  --rollouts ~/.codex/archived_sessions --allow-global \
-  --helper target/debug/examples/review_embed --model "$MODEL" \
-  --run a1 a1 "$P/v41-dev30-allv4-audited.json" \
-  --run v4 b "$P/v41-dev30-allv4-audited.json" \
-  --run v41 b "$P/v41-dev30-prompt-audited.json" \
-  --out "$P/v43-dev30-history.json"
-```
+The private archive driver is not distributed. `memory_review_snapshot.py`
+contains the isolated snapshot and ranking helpers. Reproduce the synthetic
+boundary checks with `python3 -B -m unittest discover -s docs/experiments/tests
+-p 'test_memory_review_history.py'`. The similarly named `memory_review_history.py`
+is a separate disposable REST replay for approved revisions, not an archive reader.
 
 All 30 starts resolved. Thirteen sessions had both reviewed and pending global
 records; 17 predated retained history. No arm produced a hint or suppression.

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import memory_review_history as history
+import memory_review_snapshot as history
 
 
 OLD = '2026-01-01T00:00:00Z'

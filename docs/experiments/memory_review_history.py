@@ -218,5 +218,48 @@ def run():
             print('PASS: verified history, difficulty, task retries, pause/resume, rollback, drift and purge')
 
 
+def upgrade(old_cli):
+    """Exercise upgrade and backup restoration without opening a user's vault."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        live, backup = root / 'test.db', root / 'backup.db'
+        marker = 'Release fixture: use a scratch directory.'
+
+        def cli(binary, db, *args):
+            return subprocess.run([binary, '--db', db, *args], cwd=root, env=environment(root),
+                                  capture_output=True, text=True, check=True, timeout=30).stdout
+
+        saved = cli(old_cli, live, 'save', '--content', marker).strip().split()[-1]
+        assert saved.startswith('mem_')
+        with sqlite3.connect(live) as src, sqlite3.connect(backup) as dest:
+            src.backup(dest)
+        with server(root) as call:
+            mid = json.loads(call('propose_action', project='Upgrade', sentence=RULE))['id']
+            call('review_memory', agent_id='reviewer', memory_id=mid, action='approve')
+        with rest(root) as api:
+            api(f'learned-actions/{mid}/pause', 'POST', paused=True)
+        with rest(root) as api:
+            row, = api('learned-actions')
+            assert row['id'] == mid and row['paused']
+        upgraded = cli(BIN / 'memvault-cli', live, 'list')
+        assert marker in upgraded and saved in upgraded
+        with sqlite3.connect(live) as db:
+            assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            assert db.execute('SELECT count(*) FROM action_pauses').fetchone() == (1,)
+        # Restore to a new path so no WAL from the migrated vault can be replayed.
+        restored = root / 'restored.db'
+        with sqlite3.connect(backup) as src, sqlite3.connect(restored) as dest:
+            src.backup(dest)
+        original = cli(old_cli, restored, 'list')
+        assert marker in original and saved in original and mid not in original
+        print('PASS: old CLI save, upgrade, pause across restarts, integrity and backup restore')
+
+
 if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--old-cli', type=Path, help='also verify upgrade from a previous CLI binary')
+    args = parser.parse_args()
+    if args.old_cli:
+        upgrade(args.old_cli.resolve(strict=True))
     run()

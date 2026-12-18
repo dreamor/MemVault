@@ -332,6 +332,19 @@ SSE features: multi-client simultaneous connections, auto-triggered embedding ba
 
 > **Note:** `--transport sse` only mounts the MCP-over-HTTP endpoint (`/mcp`) — it does **not** expose the REST API (`/api/*`). The Web Dashboard is served by the REST backend (`memvault-mcp --transport http --serve-web <dist>`), and the Obsidian plugin also uses the REST API and requires `--transport http` instead. See [docs/INSTALL.md §2.6](docs/INSTALL.md#26-rest-api-required-by-the-obsidian-plugin).
 
+### Reviewed learning (release candidate)
+
+On SQLite, propose an explicit correction with `propose_action`, review it in
+**Inbox**, then request a matching action with `learned_action`. Use **Learning**
+to inspect evidence, pause a version or review an edit. A command passing is
+not a usefulness verdict. Reuse one opaque `task_id` UUID across retries and
+only report `task_success` when the task is closed. Missing results stay unknown.
+
+Automatic draft extraction and Cargo evidence collection are off by default.
+Explicit tool calls remain available. See [examples](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v46-conditional-actions),
+[task outcomes](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v62-task-outcomes-and-scale)
+and [upgrade and rollback](docs/RELEASING.md#native-learning-rc).
+
 ### 27 MCP Tools
 
 | Tool | Description |
@@ -557,7 +570,7 @@ MemVault ships native adapters for most agents — one shared store, per-host id
 
 Any other MCP-speaking client (domestic or international, IDE plugin or CLI harness) connects with zero MemVault-side changes via the standard stdio config below — not individually verified; PRs adding a verified entry are welcome.
 
-GUI surfaces are independent of agent installs: **Web Dashboard** (9 tabs) · **Obsidian plugin** (α — Vault sync + browse/capture) · **MCP Proxy** (transparent memory injection for any upstream server).
+GUI surfaces are independent of agent installs: **Web Dashboard** (10 tabs including Learning) · **Obsidian plugin** (α — Vault sync + browse/capture) · **MCP Proxy** (transparent memory injection for any upstream server).
 
 ---
 

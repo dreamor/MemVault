@@ -26,6 +26,35 @@ reality.
 > `ubuntu-latest` (`/bin/sh` is dash), so **the release published green while CI on
 > master went red**. Any new script goes in the list matching its shebang.
 
+## Native learning RC
+
+The experiment milestones are not package versions. Identify the candidate by
+PR commit SHA, without a `v*` tag. Test on disposable SQLite databases only.
+Build the pre-change CLI in a separate checkout, then run from the candidate:
+
+```bash
+cargo build --locked -p memvault-cli -p memvault-mcp
+bash scripts/e2e-release-check.sh
+python3 -B docs/experiments/memory_review_history.py --old-cli "$OLD_CLI"
+python3 -B docs/experiments/memory_review_hook.py
+```
+
+`OLD_CLI` must be the path to the pre-change executable. The first replay
+checks a legacy save, SQLite backup, migration, approved action, restart with
+pause intact, integrity and restore to a separate path, then exercises history
+and erasure. The hook replay uses synthetic host envelopes and real Cargo.
+It does not certify a particular host version. Before broad rollout, verify the
+installed host on a clean test project with both flags unset, then opt in and
+confirm Inbox review, a scoped selection, evidence and manual rollback.
+
+Before upgrading, stop all writers and take a consistent SQLite backup. To
+stop automatic collection, unset `MEMVAULT_LEARN_ACTIONS` and
+`MEMVAULT_HOOK_ACTION_EVIDENCE` and restart hosts. These flags do not disable
+explicit MCP or CLI calls. Pause individual actions in Learning. For binary
+rollback, stop all clients and restore the pre-upgrade backup to a **new** path
+with the previous binary. Keep the migrated vault separate: post-backup writes
+are not in the restored copy. Do not downgrade in place or reuse WAL files.
+
 ## Standard release sequence
 
 1. Start from a clean, synced `master` whose CI is green.
