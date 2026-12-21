@@ -14,7 +14,7 @@ MemVault ships 3 binaries:
 
 | Binary | Purpose |
 |--------|---------|
-| `memvault-cli` | command-line management tool (44 subcommands — run `memvault-cli --help` for the authoritative list: save / outcome / search / list / as-of / init / agents / server / dashboard / review / delete / session-start / compliance-enqueue / compliance-finalize / resource / extract / dedup / promote / decay / forget / forget-log / backup / export / import / import-skills / export-skill / import-agent / ingest / confirm-read / backfill-embeddings / sync / reindex / migrate-to-markdown / checkpoints / restore / supersede / revert-approval / propose-edit / withdraw-edit / update / status / bench / eval-history / doctor) |
+| `memvault-cli` | command-line management tool (48 subcommands — run `memvault-cli --help` for the authoritative list: save / outcome / search / list / as-of / init / agents / server / dashboard / review / delete / learned-action / action-hook / action-evidence / action-feedback / session-start / compliance-enqueue / compliance-finalize / resource / extract / dedup / promote / decay / forget / forget-log / backup / export / import / import-skills / export-skill / import-agent / ingest / confirm-read / backfill-embeddings / sync / reindex / migrate-to-markdown / checkpoints / restore / supersede / revert-approval / propose-edit / withdraw-edit / update / status / bench / eval-history / doctor) |
 | `memvault-mcp` | MCP Server (stdio / SSE / REST transports) |
 | `memvault-proxy` | MCP transparent proxy (upstream merge + memory injection + compliance tracking) |
 
@@ -270,6 +270,9 @@ retain recent counts at the top level and add `recent_limit` and `all_time`.
 | `GET /api/forget/config` | current auto-forget configuration (`MEMVAULT_FORGET_*`) |
 | `POST /api/promote` | condensation pipeline (L1→L2→L3) |
 | `POST /api/confirm-read` | mark as read (updates access_count) |
+| `GET /api/learned-actions` | admin-gated dashboard overview of learned actions: status and pause state, execution evidence and outcome statistics, revision history and preview, plus review suggestions. Listing does not select an action |
+| `POST /api/learned-actions/{id}/propose-revision` | admin-gated submission of an eligible safeguard revision for human review. The request must carry the current action text as `snapshot`; stale, ineligible, or already-proposed revisions are refused without changing the active action |
+| `POST /api/learned-actions/{id}/pause` | admin-gated pause/resume for the current reviewed active, downranked, or paused action; request body is `{"paused": true}` or `{"paused": false}` |
 | `GET /api/inbox` | memories pending human review. A pending **edit proposal** carries `proposes_supersede_of` plus a `proposal` block holding the target's current text, whether the target is still live, and what each action would do — without it a proposal is indistinguishable from a near-duplicate draft |
 | `POST /api/inbox/{id}/approve` | approve (admin-gated). If the memory is a proposal, this also supersedes its target and the response names it in `superseded_target` |
 | `POST /api/inbox/{id}/reject` | reject (admin-gated). For a proposal this deletes only the proposal — the target was never modified |
