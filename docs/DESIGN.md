@@ -1520,7 +1520,12 @@ injection until a human approves them in the inbox
 
 `merge_memory` deliberately revokes trust when unreviewed material is absorbed:
 a merged row carrying a never-reviewed directive stays pending rather than
-inheriting the old row's approval (§13.7). Auto-extraction (`extract_memories`,
+inheriting the old row's approval (§13.7). Before the delta lookup, the writer
+also consults the erasure receipts: it computes the content's SHA-256
+(`forget::content_fingerprint`) and refuses any save whose hash appears in
+`forgotten_log` (§9.5) — extraction mints a fresh id per candidate, so an
+id-only tombstone cannot stop the same text re-entering, and `force` does not
+bypass erasure. Auto-extraction (`extract_memories`,
 the Stop-hook extractor, `record_outcome` lessons) always lands unreviewed and
 `ai_generated = true`; approving in the inbox flips the flags in place.
 Rejection is a **soft** delete — the row is snapshotted into `memory_history`
@@ -1836,6 +1841,22 @@ Hybrid fusion preserves existing `hit_sources`, including `HistoryKeyword`
 contribution and agreement tie-breaking count each input channel once per memory;
 multiple provenance labels from one channel are not extra retrieval votes.
 
+**Default project scope for tool-mediated search.** Injection resolves a
+project namespace in SQL; `search_memory` used to span every project whenever
+the caller omitted `namespace`, which made the boundary a default the model
+could step past. A stdio server now binds the project directory it was launched
+in (`with_default_search_namespace`, from the process cwd), and a search with
+no explicit namespace applies the `SearchQuery::scope_project` predicate: the
+project's namespace (both the canonical `project:<name>` and the bare `<name>`
+spelling), `global`, and `visibility=shared` rows — other projects' scoped
+memories are excluded. The predicate lives in both `append_filter_clauses`
+(SQL) and `memory_matches_filters` (Rust), the same paired copies as every
+other filter. Crossing projects takes an explicit `namespace: "*"` or
+`all_namespaces: true`; the response's `structured_content.default_scope_project`
+reports when the default applied, so an empty result reads as "nothing in this
+project" rather than "nothing anywhere". Network transports (REST/SSE) serve
+many projects and stay unscoped; the dashboard's search is unchanged.
+
 ### 9.3 Human-in-the-loop review flow
 
 1. An agent or extractor writes a memory with `human_reviewed: false` (and
@@ -1853,6 +1874,30 @@ multiple provenance labels from one channel are not extra retrieval votes.
 5. Every injection channel — `session_start`, the MCP resources and `sync` —
    applies the same review gate, so an unapproved row is not injected anywhere
    (§13.8).
+
+**Actor boundary (added 2026-12).** The review gate's weak point was *who*
+approves: `authenticate_admin` accepts any registered agent holding its own
+key, so the agent that wrote a draft could also approve it — authenticating the
+producer is not a second actor. Two defenses now sit on the agent-facing MCP
+review verbs (`review_memory`, `revert_approval`, and the proxy's review tool):
+
+- **Producer ≠ approver, enforced under a keyed registry.** Once any agent key
+  is registered, the caller's identity is proven by its key, and
+  `MemoryRouter::refuse_self_approval` rejects approve/edit on a memory whose
+  `source_agent` is the caller (and revert on a replacement the caller
+  proposed). Rejecting one's own draft stays allowed — it removes untrusted
+  content rather than vouching for it. Keyless deployments cannot enforce this
+  (ids are self-reported), which is what the second defense is for.
+- **`MEMVAULT_REVIEW_HUMAN_ONLY=1` (default off, read at server startup).**
+  The MCP review verbs refuse outright and point at the human surfaces — the
+  dashboard and `memvault-cli review`. Agents keep `propose_memory_edit`,
+  `withdraw_memory_edit` and `list_inbox`. REST stays available because it is
+  the dashboard's own surface; an agent with a shell can still reach the CLI,
+  so this is a boundary against the *tool surface*, not a sandbox.
+
+The shipped `memvault-review` skill mirrors both rules: never approve a draft
+you produced yourself, and under human-only mode present the inbox to the user
+instead of calling `review_memory`.
 
 #### 9.3.1 Agent-proposed edits (`crate::proposal`)
 
@@ -2136,7 +2181,11 @@ forget paths close that gap (`crates/memvault-core/src/forget.rs`):
   content itself), namespace, priority/visibility, scope, reason,
   requester, and timestamp — queryable via `memvault-cli forget-log` /
   `GET /api/forgotten-log`, proving an erasure happened without retaining
-  what was erased. On the Markdown backend the same metadata is also written
+  what was erased. The hash is not write-only: `MemoryWriter::save` computes
+  the incoming content's fingerprint and refuses any save whose hash matches
+  a receipt (`MemoryStore::is_forgotten_content`, indexed on SQLite), so the
+  same text re-extracted under a fresh id cannot re-enter the inbox — `force`
+  does not bypass it. On the Markdown backend the same metadata is also written
   to the durable `<markdown-dir>/.memvault-forgotten.json` tombstone (§8.3.5)
   so a stale file copy cannot be reindexed back to life; keep that file with
   the vault and in backups, and treat a forgotten id as permanently retired.
@@ -2800,6 +2849,12 @@ real followed/violated verdict — and the `SessionEnd` hook
 store, stays in the review inbox, is returned by `search_memory`, and surfaces
 in `session_start` once approved (`human_reviewed = true`); this only narrows
 what auto-injection shows.
+
+**Who may approve**: gating injection is only half the boundary — the review
+verb itself must not be open to the producer of the draft. The actor rules
+(producer ≠ approver under a keyed registry, and the opt-in
+`MEMVAULT_REVIEW_HUMAN_ONLY` mode that moves review decisions off the MCP
+surface entirely) are specified in §9.3.
 
 ### 13.9 Delivered: honest compliance accounting and the SessionEnd finalizer
 

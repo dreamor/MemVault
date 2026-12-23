@@ -377,6 +377,10 @@ pub struct ProxyHandler {
     injection: Arc<InjectionEngine>,
     compliance: Arc<ComplianceStore>,
     extractor: Arc<ResponseExtractor>,
+    /// Human-only review mode, read once at startup from
+    /// `MEMVAULT_REVIEW_HUMAN_ONLY` — the proxy's review verb must refuse
+    /// exactly like the primary MCP server's, or it becomes the bypass.
+    review_human_only: bool,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -414,6 +418,7 @@ impl ProxyHandler {
             injection,
             compliance,
             extractor,
+            review_human_only: memvault_core::auth::review_human_only(),
             tool_router: Self::tool_router(),
         }
     }
@@ -1170,8 +1175,28 @@ impl ProxyHandler {
         self.router
             .authenticate_admin(&params.agent_id, params.api_key.as_deref())
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if self.review_human_only {
+            return Err(McpError::invalid_params(
+                memvault_core::auth::HUMAN_ONLY_REVIEW_REFUSAL.to_string(),
+                None,
+            ));
+        }
 
-        match params.action.to_lowercase().as_str() {
+        let action = params.action.to_lowercase();
+        // Producer ≠ approver under a keyed registry, same rule as the primary
+        // MCP review tool: the producer's own key is not a second actor.
+        if matches!(action.as_str(), "approve" | "edit") {
+            let target = self
+                .store
+                .get(&params.memory_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            self.router
+                .refuse_self_approval(&params.agent_id, &target)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        }
+
+        match action.as_str() {
             "approve" => {
                 // Routed through the shared approve path so that approving a
                 // pending edit proposal also supersedes its target. The proxy

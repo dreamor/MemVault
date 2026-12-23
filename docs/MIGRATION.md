@@ -5,6 +5,30 @@ deployment or automation. It is intentionally narrower than the
 [CHANGELOG](../CHANGELOG.md): the changelog records what changed, while this
 page tells an operator what to change in their setup.
 
+## 0.10.0 review actor boundary, search scope, erasure receipts
+
+Three hardening changes alter agent-facing behavior; no data migration is
+needed (one new SQLite index, migration 37, applies automatically).
+
+- **Producer ≠ approver under a keyed registry.** Once any agent has an
+  `api_key` in `agents.yaml`, MCP `review_memory` (approve/edit) and
+  `revert_approval` refuse when the caller produced the memory/proposal.
+  Automation that relied on an agent approving its own drafts must route the
+  decision through a second registered agent, the dashboard, or
+  `memvault-cli review`. Keyless deployments are unchanged.
+- **`MEMVAULT_REVIEW_HUMAN_ONLY=1` (new, opt-in).** Moves approve/edit/reject/
+  revert off the MCP surface entirely (including the proxy); agents keep
+  propose/withdraw/list_inbox. Read once at server startup — restart after
+  changing it.
+- **stdio `search_memory` defaults to the launch project's scope** (project
+  namespace + `global` + shared). Callers that relied on an argument-less
+  search spanning every project must pass `namespace: "*"` or
+  `all_namespaces: true`. REST/dashboard search is unchanged.
+- **Erasure receipts are enforced on write.** Content whose SHA-256 matches a
+  `forgotten_log` row is refused by `MemoryWriter::save`, including
+  `force_insert`. Re-extraction of forgotten text no longer re-enters the
+  inbox under a fresh id.
+
 ## 0.9.0 reviewed learning
 
 Before opening an existing SQLite vault with 0.9.0, stop writers and take a

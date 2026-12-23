@@ -1150,6 +1150,13 @@ async fn sqlite_migrations_upgrade_version_28_and_reconcile_partial_version_zero
     let dir =
         std::env::temp_dir().join(format!("memvault_fact_migration_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
+    // Track the current schema version instead of hardcoding it, so adding a
+    // migration does not break this upgrade-path test.
+    let latest_version = SqliteStore::in_memory()
+        .unwrap()
+        .schema_fingerprint()
+        .unwrap()
+        .0;
     for version in [28, 0] {
         let path = dir.join(format!("facts-{version}.db"));
         let store = SqliteStore::new(&path).unwrap();
@@ -1179,7 +1186,7 @@ async fn sqlite_migrations_upgrade_version_28_and_reconcile_partial_version_zero
         .unwrap();
         drop(conn);
         let store = Arc::new(SqliteStore::new(&path).unwrap());
-        assert_eq!(store.schema_fingerprint().unwrap().0, 36);
+        assert_eq!(store.schema_fingerprint().unwrap().0, latest_version);
         assert!(store.get(&id).await.unwrap().fact_assertion.is_none());
         assert_eq!(
             resolve(store.clone(), fact("server.timeout", "5", 1))

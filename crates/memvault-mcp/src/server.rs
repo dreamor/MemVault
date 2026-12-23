@@ -60,6 +60,15 @@ pub struct MemVaultMcp {
     /// [`LazyLlmExtractor::from_env`] so a boot-time probe failure no
     /// longer disables llm extraction for the process lifetime.
     llm_extractor: LazyLlmExtractor,
+    /// Human-only review mode, read once at startup from
+    /// `MEMVAULT_REVIEW_HUMAN_ONLY` (see `auth::review_human_only`). When on,
+    /// the agent-facing review verbs refuse and point at the human surfaces.
+    review_human_only: bool,
+    /// Project directory name bound at stdio startup. `search_memory` without
+    /// an explicit namespace defaults to this project's scope (project +
+    /// global + shared) rather than spanning every project. Network
+    /// transports serve many projects and leave this `None`.
+    default_search_namespace: Option<String>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -404,8 +413,15 @@ pub struct SearchMemoryParams {
     /// Maximum number of results to return
     #[serde(default = "default_top_k", deserialize_with = "lenient::number")]
     pub top_k: usize,
-    /// Filter by namespace
+    /// Filter by namespace. `"*"` searches every namespace explicitly.
+    /// When omitted on a stdio server bound to a project directory, the
+    /// search defaults to that project's scope (its namespace + `global` +
+    /// shared memories) instead of spanning every project.
     pub namespace: Option<String>,
+    /// Opt out of the default project scope and search every namespace.
+    /// Equivalent to `namespace: "*"`. No effect when `namespace` is given.
+    #[serde(default)]
+    pub all_namespaces: bool,
     /// Filter by memory type
     pub type_filter: Option<String>,
     /// Filter by priority
@@ -928,8 +944,20 @@ impl MemVaultMcp {
             backfill_guard: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reranker: MultiSignalReranker::new(RerankConfig::default()),
             llm_extractor: LazyLlmExtractor::fixed(None),
+            review_human_only: memvault_core::auth::review_human_only(),
+            default_search_namespace: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Bind the default search scope to the project directory this stdio
+    /// server was launched in. Only stdio startup calls this; a network
+    /// server serves many projects and must not inherit one cwd's scope.
+    pub fn with_default_search_namespace(mut self, project: Option<String>) -> Self {
+        self.default_search_namespace = project
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        self
     }
 
     pub fn with_llm_extractor(mut self, extractor: Arc<dyn LlmExtractor>) -> Self {
@@ -1034,6 +1062,19 @@ impl MemVaultMcp {
             .authenticate_admin(agent_id, api_key.as_deref())
             .map(|_| ())
             .map_err(|e| self.auth_error(e))
+    }
+
+    /// Human-only review mode: the admin key proves *an* agent, not a second
+    /// actor, so under `MEMVAULT_REVIEW_HUMAN_ONLY` the review verbs leave the
+    /// MCP surface entirely and point at the dashboard / interactive CLI.
+    fn refuse_human_only_review(&self) -> Result<(), McpError> {
+        if self.review_human_only {
+            return Err(McpError::invalid_params(
+                memvault_core::auth::HUMAN_ONLY_REVIEW_REFUSAL.to_string(),
+                None,
+            ));
+        }
+        Ok(())
     }
 
     fn write_service(&self) -> WriteService {
@@ -1642,7 +1683,7 @@ impl MemVaultMcp {
     }
 
     #[tool(
-        description = "Search stored memories. mode defaults to 'hybrid' (keyword + vector via RRF); 'keyword' is text-only and 'semantic' is vector-only. Semantic/hybrid need an embedding provider — when embeddings are unavailable the query falls back to keyword and each result reports search_mode='keyword'. Supports namespace, type_filter, priority_filter, top_k (default 10), min_score, and optional expand_relations for one-hop relation context. TWO INDEPENDENT TIME AXES: as_of is valid-time — 'what did MemVault believe at T' — and returns each hit reconstructed to the state it held then, recalling from the historical index too so a memory reworded since T is still found by the words it had (keyword path only; such hits are tagged hist-kw#N); occurred_from/occurred_to filter event-time — 'what happened in March' — and never match memories saved without a date. They answer different questions and are not interchangeable. Read-only; does not mutate memories.",
+        description = "Search stored memories. mode defaults to 'hybrid' (keyword + vector via RRF); 'keyword' is text-only and 'semantic' is vector-only. Semantic/hybrid need an embedding provider — when embeddings are unavailable the query falls back to keyword and each result reports search_mode='keyword'. Supports namespace, type_filter, priority_filter, top_k (default 10), min_score, and optional expand_relations for one-hop relation context. SCOPE: on a stdio server launched in a project directory, omitting namespace defaults to that project's scope (its namespace + global + shared memories); pass namespace='*' or all_namespaces=true to search every project explicitly, or a specific namespace to filter exactly. The response's structured_content reports default_scope_project when the default applied. TWO INDEPENDENT TIME AXES: as_of is valid-time — 'what did MemVault believe at T' — and returns each hit reconstructed to the state it held then, recalling from the historical index too so a memory reworded since T is still found by the words it had (keyword path only; such hits are tagged hist-kw#N); occurred_from/occurred_to filter event-time — 'what happened in March' — and never match memories saved without a date. They answer different questions and are not interchangeable. Read-only; does not mutate memories.",
         annotations(
             title = "Search Memories",
             read_only_hint = true,
@@ -1776,17 +1817,34 @@ impl MemVaultMcp {
         } else {
             top_k
         };
+        // Scope boundary: an explicit namespace filters exactly; `"*"` or
+        // `all_namespaces` searches everything explicitly. With neither, a
+        // stdio server bound to a project defaults to that project's scope
+        // (project + global + shared) — omitting the argument is no longer an
+        // escape hatch into every project's memories.
+        let wildcard = params.namespace.as_deref() == Some("*");
+        let explicit_namespace = if wildcard {
+            None
+        } else {
+            params.namespace.clone()
+        };
+        let scope_project = if explicit_namespace.is_none() && !params.all_namespaces && !wildcard {
+            self.default_search_namespace.clone()
+        } else {
+            None
+        };
         let search_query = SearchQuery {
             query: params.query.clone(),
             type_filter: type_filter.clone(),
             priority_filter: priority_filter.clone(),
-            namespace: params.namespace.clone(),
+            namespace: explicit_namespace,
             top_k: retrieval_k,
             token_budget: None,
             expand_relations: false,
             as_of,
             occurred_from,
             occurred_to,
+            scope_project: scope_project.clone(),
         };
 
         // keyword search
@@ -1968,6 +2026,12 @@ impl MemVaultMcp {
         });
         if let Some(vector_scan) = vector_scan {
             diagnostics["vector_scan"] = vector_scan;
+        }
+        // Surface the applied default scope so an empty result reads as
+        // "nothing in this project" rather than "nothing anywhere", and the
+        // caller knows the opt-out (`all_namespaces` / `namespace: "*"`).
+        if let Some(ref project) = scope_project {
+            diagnostics["default_scope_project"] = serde_json::json!(project);
         }
         result.structured_content = Some(diagnostics);
         Ok(result)
@@ -2216,6 +2280,15 @@ impl MemVaultMcp {
         Parameters(params): Parameters<RevertApprovalParams>,
     ) -> Result<CallToolResult, McpError> {
         self.authenticate_admin_tool(&params.agent_id, params.api_key.as_deref())?;
+        self.refuse_human_only_review()?;
+        // Same producer ≠ approver rule as review_memory: reverting swaps live
+        // knowledge back, so the replacement's producer must not decide it.
+        // A missing row falls through to revert_approval's own error handling.
+        if let Ok(replacement) = self.store.get(&params.memory_id).await {
+            self.router
+                .refuse_self_approval(&params.agent_id, &replacement)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        }
 
         let reverted =
             memvault_core::proposal::revert_approval(self.store.as_ref(), &params.memory_id)
@@ -2245,7 +2318,7 @@ impl MemVaultMcp {
     }
 
     #[tool(
-        description = "Review or edit a memory. action='approve' marks it human-reviewed; action='edit' updates content/instruction and re-embeds or clears the stale vector (this also works on already-approved memories); action='reject' soft-deletes a pending memory and is rejected for already-approved memories (use delete_memory instead). Approved memories rank higher in future injections. Writes immediately; requires agent auth when the agent has a registered key.",
+        description = "Review or edit a memory. action='approve' marks it human-reviewed; action='edit' updates content/instruction and re-embeds or clears the stale vector (this also works on already-approved memories); action='reject' soft-deletes a pending memory and is rejected for already-approved memories (use delete_memory instead). Approved memories rank higher in future injections. Writes immediately; requires admin auth when any agent key is registered. Under a keyed registry the producer of a memory cannot approve/edit its own draft (a different reviewer or the human must decide); with MEMVAULT_REVIEW_HUMAN_ONLY=1 this tool refuses entirely — use the dashboard or `memvault-cli review`.",
         annotations(
             title = "Review or Edit Memory",
             read_only_hint = false,
@@ -2266,8 +2339,25 @@ impl MemVaultMcp {
         // the vault under a deployed key regime. The review workflow is a
         // human's tool; binding it to the admin surface is the point.
         self.authenticate_admin_tool(&params.agent_id, params.api_key.as_deref())?;
+        self.refuse_human_only_review()?;
 
-        match params.action.to_lowercase().as_str() {
+        let action = params.action.to_lowercase();
+        // Producer ≠ approver under a keyed registry: the caller's identity is
+        // proven by its key there, so approving/editing one's own draft is the
+        // self-approval hole the review gate exists to close. Reject stays
+        // open for one's own drafts (it removes untrusted content).
+        if matches!(action.as_str(), "approve" | "edit") {
+            let target = self
+                .store
+                .get(&params.memory_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            self.router
+                .refuse_self_approval(&params.agent_id, &target)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        }
+
+        match action.as_str() {
             "approve" => {
                 // Routed through `proposal::approve` so that approving a pending
                 // edit proposal also supersedes its target. Flipping the flag
@@ -3497,8 +3587,15 @@ pub async fn run_stdio_server_with(
     // Lazy env probe (LazyLlmExtractor): resolved on first llm-mode call and
     // re-probed after failures — a boot-time Ollama hiccup no longer
     // disables llm extraction for the lifetime of the process.
+    // The launching host's working directory is the project this stdio
+    // server serves; search defaults to its scope (project + global +
+    // shared). Network transports never call this and stay unscoped.
+    let launch_project = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
     let server = MemVaultMcp::new(store, router, embedder, compliance)
         .with_bound_agent_id(std::env::var("MEMVAULT_AGENT_ID").ok())
+        .with_default_search_namespace(launch_project)
         .with_lazy_llm_extractor(LazyLlmExtractor::from_env());
 
     info!("MemVault MCP Server starting on stdio...");
@@ -3609,6 +3706,7 @@ mod tests {
             mode: "keyword".to_string(),
             top_k: 5,
             namespace: None,
+            all_namespaces: false,
             type_filter: None,
             priority_filter: None,
             agent_id: None,
@@ -4912,6 +5010,7 @@ mod tests {
                     mode: "semantic".to_string(),
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: None,
@@ -4942,6 +5041,7 @@ mod tests {
                 mode: "semantic".to_string(),
                 top_k: 5,
                 namespace: None,
+                all_namespaces: false,
                 type_filter: None,
                 priority_filter: None,
                 agent_id: None,
@@ -4981,6 +5081,7 @@ mod tests {
                         mode: mode.to_string(),
                         top_k: 0,
                         namespace: None,
+                        all_namespaces: false,
                         type_filter: None,
                         priority_filter: None,
                         agent_id: None,
@@ -5011,6 +5112,7 @@ mod tests {
                         mode: "hybrid".to_string(),
                         top_k,
                         namespace: None,
+                        all_namespaces: false,
                         type_filter: None,
                         priority_filter: None,
                         agent_id: None,
@@ -5054,6 +5156,7 @@ mod tests {
                         mode: mode.to_string(),
                         top_k: 0,
                         namespace: None,
+                        all_namespaces: false,
                         type_filter: None,
                         priority_filter: None,
                         agent_id: None,
@@ -5081,6 +5184,7 @@ mod tests {
                     mode: "hybrid".to_string(),
                     top_k: 1,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: None,
@@ -5370,6 +5474,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: Some("tester".to_string()),
@@ -5407,6 +5512,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: Some("tester".to_string()),
@@ -5453,6 +5559,7 @@ mod tests {
                             mode: "keyword".to_string(),
                             top_k: 5,
                             namespace: None,
+                            all_namespaces: false,
                             type_filter: None,
                             priority_filter: None,
                             agent_id: Some("tester".to_string()),
@@ -5493,6 +5600,7 @@ mod tests {
                     mode: "hybrid".to_string(), // falls back to keyword without embedder
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: Some("MUST".to_string()),
                     agent_id: None,
@@ -5543,6 +5651,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: None,
@@ -5889,6 +5998,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 10,
                     namespace: Some("global".to_string()),
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: Some("tester".to_string()),
@@ -5934,6 +6044,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 10,
                     namespace: Some("global".to_string()),
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: Some("tester".to_string()),
@@ -6048,6 +6159,7 @@ mod tests {
                 mode: "semantic".to_string(),
                 top_k: 5,
                 namespace: None,
+                all_namespaces: false,
                 type_filter: None,
                 priority_filter: None,
                 agent_id: None,
@@ -6643,14 +6755,24 @@ mod tests {
     #[tokio::test]
     async fn test_tool_review_memory_requires_admin_auth() {
         let store = Arc::new(SqliteStore::in_memory().unwrap());
-        let registry = vec![AgentProfile {
-            id: "admin".to_string(),
-            agent_type: "admin".to_string(),
-            description: String::new(),
-            inject_rules: InjectRules::default(),
-            api_key: Some("s3cr3t".to_string()),
-            inject_channel: None,
-        }];
+        let registry = vec![
+            AgentProfile {
+                id: "admin".to_string(),
+                agent_type: "admin".to_string(),
+                description: String::new(),
+                inject_rules: InjectRules::default(),
+                api_key: Some("s3cr3t".to_string()),
+                inject_channel: None,
+            },
+            AgentProfile {
+                id: "reviewer".to_string(),
+                agent_type: "reviewer".to_string(),
+                description: String::new(),
+                inject_rules: InjectRules::default(),
+                api_key: Some("r3v1ew".to_string()),
+                inject_channel: None,
+            },
+        ];
         let router = Arc::new(MemoryRouter::with_registry(store.clone(), registry));
         let server = MemVaultMcp::new(store.clone(), router, LazyEmbedder::fixed(None), None);
 
@@ -6711,10 +6833,12 @@ mod tests {
             "rejected review attempts must leave the memory pending"
         );
 
-        // Correct admin credentials -> succeeds.
+        // Correct producer credentials are still refused: under a keyed
+        // registry the producer's own key is not a second actor, so the agent
+        // that wrote the draft cannot approve it (self-approval hole).
         let result = server
             .review_memory(Parameters(ReviewMemoryParams {
-                memory_id: id,
+                memory_id: id.clone(),
                 action: "approve".to_string(),
                 edited_content: None,
                 edited_instruction: None,
@@ -6722,7 +6846,165 @@ mod tests {
                 api_key: Some("s3cr3t".to_string()),
             }))
             .await;
+        let err = result.expect_err("the producer must not approve its own draft");
+        assert!(
+            err.to_string().contains("cannot approve or edit its own"),
+            "unexpected error: {err:?}"
+        );
+        assert!(!store.get(&id).await.unwrap().human_reviewed);
+
+        // A different registered reviewer with its own key -> succeeds.
+        let result = server
+            .review_memory(Parameters(ReviewMemoryParams {
+                memory_id: id,
+                action: "approve".to_string(),
+                edited_content: None,
+                edited_instruction: None,
+                agent_id: "reviewer".to_string(),
+                api_key: Some("r3v1ew".to_string()),
+            }))
+            .await;
         assert!(tool_text(result).contains("approved"));
+    }
+
+    /// Human-only review mode (`MEMVAULT_REVIEW_HUMAN_ONLY=1`, captured at
+    /// server startup): the agent-facing review verbs refuse outright and
+    /// point at the human surfaces, while the inbox stays readable.
+    #[tokio::test]
+    async fn test_tool_review_human_only_mode_refuses_agent_verbs() {
+        let (mut server, _comp) = build_server(false);
+        server.review_human_only = true;
+        let saved = server
+            .save_memory(Parameters(save_params("human only review target")))
+            .await
+            .unwrap();
+        let id = extract_id(&saved);
+
+        for action in ["approve", "edit", "reject"] {
+            let result = server
+                .review_memory(Parameters(ReviewMemoryParams {
+                    memory_id: id.clone(),
+                    action: action.to_string(),
+                    edited_content: None,
+                    edited_instruction: None,
+                    agent_id: "tester".to_string(),
+                    api_key: None,
+                }))
+                .await;
+            let err = result.expect_err("human-only mode must refuse agent review verbs");
+            assert!(
+                err.to_string().contains("MEMVAULT_REVIEW_HUMAN_ONLY"),
+                "action={action}: unexpected error: {err:?}"
+            );
+        }
+        let result = server
+            .revert_approval(Parameters(RevertApprovalParams {
+                memory_id: id.clone(),
+                agent_id: "tester".to_string(),
+                api_key: None,
+            }))
+            .await;
+        assert!(result.is_err(), "revert_approval must refuse too");
+
+        // Nothing was touched, and the inbox stays readable for the human.
+        assert!(!server.store.get(&id).await.unwrap().human_reviewed);
+        let inbox = server
+            .list_inbox(Parameters(ListInboxParams {
+                namespace: None,
+                limit: 20,
+                agent_id: "tester".to_string(),
+                api_key: None,
+            }))
+            .await;
+        assert!(inbox.is_ok(), "list_inbox must stay available to agents");
+    }
+
+    /// A stdio server bound to a project directory defaults `search_memory`
+    /// to that project's scope (project + global + shared); crossing into
+    /// other projects takes an explicit `namespace: "*"` / `all_namespaces`.
+    #[tokio::test]
+    async fn test_tool_search_default_project_scope() {
+        let (server, _comp) = build_server(false);
+        let server = server.with_default_search_namespace(Some("alpha".to_string()));
+
+        let agent = memvault_core::models::SourceAgent {
+            id: "tester".to_string(),
+            agent_type: "general".to_string(),
+            session_id: None,
+        };
+        let seed = |content: &str, namespace: &str, shared: bool| {
+            let mut m = memvault_core::models::Memory::new(
+                memvault_core::models::MemoryType::Fact,
+                content.to_string(),
+                memvault_core::models::Priority::Reference,
+                agent.clone(),
+            );
+            m.namespace = namespace.to_string();
+            if shared {
+                m.visibility = memvault_core::models::Visibility::Shared;
+            }
+            m
+        };
+        for m in [
+            seed("zebrafish alpha project fact", "project:alpha", false),
+            seed("zebrafish beta project fact", "project:beta", false),
+            seed("zebrafish global fact", "global", false),
+            seed("zebrafish shared team fact", "project:beta", true),
+        ] {
+            server.store.save(m).await.unwrap();
+        }
+
+        let search_rows = |result: CallToolResult| -> Vec<serde_json::Value> {
+            serde_json::from_str(&tool_text(Ok(result))).unwrap()
+        };
+
+        // Default: alpha + global + shared, beta's scoped row excluded.
+        let result = server
+            .search_memory(Parameters(search_params("zebrafish")))
+            .await
+            .unwrap();
+        let scope = result.structured_content.clone().unwrap();
+        assert_eq!(scope["default_scope_project"], "alpha");
+        let rows = search_rows(result);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|r| r["content"] != "zebrafish beta project fact")
+        );
+
+        // Explicit opt-outs see every project.
+        let mut params = search_params("zebrafish");
+        params.all_namespaces = true;
+        let rows = search_rows(server.search_memory(Parameters(params)).await.unwrap());
+        assert_eq!(rows.len(), 4);
+
+        let mut params = search_params("zebrafish");
+        params.namespace = Some("*".to_string());
+        let rows = search_rows(server.search_memory(Parameters(params)).await.unwrap());
+        assert_eq!(rows.len(), 4);
+
+        // An explicit namespace still filters exactly (beta scoped + shared).
+        let mut params = search_params("zebrafish");
+        params.namespace = Some("project:beta".to_string());
+        let rows = search_rows(server.search_memory(Parameters(params)).await.unwrap());
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["namespace"] == "project:beta"));
+
+        // An unbound server (network transport) keeps the old unscoped behavior.
+        let (unbound, _comp) = build_server(false);
+        for m in [
+            seed("zebrafish alpha project fact", "project:alpha", false),
+            seed("zebrafish beta project fact", "project:beta", false),
+        ] {
+            unbound.store.save(m).await.unwrap();
+        }
+        let rows = search_rows(
+            unbound
+                .search_memory(Parameters(search_params("zebrafish")))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(rows.len(), 2);
     }
 
     fn forget_params(memory_id: Option<&str>, dry_run: bool) -> ForgetMemoryParams {
@@ -7346,6 +7628,7 @@ mod tests {
                     mode: "keyword".to_string(),
                     top_k: 5,
                     namespace: None,
+                    all_namespaces: false,
                     type_filter: None,
                     priority_filter: None,
                     agent_id: Some(agent_id.clone()),
@@ -7368,6 +7651,7 @@ mod tests {
                 mode: "keyword".to_string(),
                 top_k: 5,
                 namespace: None,
+                all_namespaces: false,
                 type_filter: None,
                 priority_filter: None,
                 agent_id: None,
@@ -7413,14 +7697,24 @@ mod tests {
         }
 
         let store = Arc::new(SqliteStore::in_memory().unwrap());
-        let registry = vec![AgentProfile {
-            id: agent_id.clone(),
-            agent_type: "coding-assistant".to_string(),
-            description: String::new(),
-            inject_rules: InjectRules::default(),
-            api_key: Some("admin-env-key".to_string()),
-            inject_channel: None,
-        }];
+        let registry = vec![
+            AgentProfile {
+                id: agent_id.clone(),
+                agent_type: "coding-assistant".to_string(),
+                description: String::new(),
+                inject_rules: InjectRules::default(),
+                api_key: Some("admin-env-key".to_string()),
+                inject_channel: None,
+            },
+            AgentProfile {
+                id: "env-test-reviewer".to_string(),
+                agent_type: "reviewer".to_string(),
+                description: String::new(),
+                inject_rules: InjectRules::default(),
+                api_key: Some("rev-key".to_string()),
+                inject_channel: None,
+            },
+        ];
         let router = Arc::new(MemoryRouter::with_registry(store.clone(), registry));
         let server = MemVaultMcp::new(store, router, LazyEmbedder::fixed(None), None)
             .with_bound_agent_id(Some(agent_id.clone()));
@@ -7445,6 +7739,8 @@ mod tests {
         let proposal: serde_json::Value = serde_json::from_str(&proposed).unwrap();
         let proposal_id = proposal["proposal_id"].as_str().unwrap().to_string();
 
+        // The producer cannot approve its own proposal under a keyed registry
+        // (producer ≠ approver), so a second registered reviewer decides.
         tool_text(
             server
                 .review_memory(Parameters(ReviewMemoryParams {
@@ -7452,8 +7748,8 @@ mod tests {
                     action: "approve".to_string(),
                     edited_content: None,
                     edited_instruction: None,
-                    agent_id: agent_id.clone(),
-                    api_key: None,
+                    agent_id: "env-test-reviewer".to_string(),
+                    api_key: Some("rev-key".to_string()),
                 }))
                 .await,
         );
@@ -7462,8 +7758,8 @@ mod tests {
             server
                 .revert_approval(Parameters(RevertApprovalParams {
                     memory_id: proposal_id,
-                    agent_id: agent_id.clone(),
-                    api_key: None,
+                    agent_id: "env-test-reviewer".to_string(),
+                    api_key: Some("rev-key".to_string()),
                 }))
                 .await,
         );
@@ -7473,6 +7769,26 @@ mod tests {
             server.store.get(&target_id).await.unwrap().content,
             "the admin env probe is alpha"
         );
+
+        // Env-bound admin auth itself: the bound agent resolves its launch-time
+        // credential for an admin verb with no api_key on the call. Rejecting
+        // one's OWN draft is the review action a producer may still take.
+        let mut draft = save_params("the admin env probe draft to reject");
+        draft.agent_id = agent_id.clone();
+        let draft_id = extract_id(&server.save_memory(Parameters(draft)).await.unwrap());
+        let rejected = tool_text(
+            server
+                .review_memory(Parameters(ReviewMemoryParams {
+                    memory_id: draft_id,
+                    action: "reject".to_string(),
+                    edited_content: None,
+                    edited_instruction: None,
+                    agent_id: agent_id.clone(),
+                    api_key: None,
+                }))
+                .await,
+        );
+        assert!(rejected.contains("rejected"));
 
         unsafe {
             std::env::remove_var(&env_name);

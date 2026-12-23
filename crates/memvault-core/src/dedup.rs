@@ -1024,6 +1024,7 @@ mod tests {
         fn purge(id: &str) -> Result<()>;
         fn record_forgotten(entry: &ForgottenLogEntry) -> Result<()>;
         fn list_forgotten_log(memory_id: Option<&str>, limit: usize) -> Result<Vec<ForgottenLogEntry>>;
+        fn is_forgotten_content(content_hash: &str) -> Result<bool>;
         fn search(query: SearchQuery) -> Result<SearchOutcome>;
         fn list(namespace: Option<&str>, limit: usize, offset: usize) -> Result<Vec<Memory>>;
         fn get_as_of(id: &str, as_of: chrono::DateTime<chrono::Utc>) -> Result<Option<MemoryAtTime>>;

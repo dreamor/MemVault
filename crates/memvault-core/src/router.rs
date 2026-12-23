@@ -744,6 +744,29 @@ impl MemoryRouter {
         self.authenticate_agent(agent_id, api_key)
     }
 
+    /// The producer of a memory must not be its approver once identities are
+    /// proven by keys: an agent approving its own draft is the review gate's
+    /// actor hole (the producer's key is not a second actor). Keyless
+    /// deployments cannot enforce this — ids are self-reported there — so the
+    /// check is confined to keyed registries; `MEMVAULT_REVIEW_HUMAN_ONLY`
+    /// (see `auth::review_human_only`) is the stronger, actor-independent
+    /// boundary. Rejecting one's own draft stays allowed: it removes untrusted
+    /// content rather than vouching for it.
+    pub fn refuse_self_approval(
+        &self,
+        caller: &str,
+        memory: &crate::models::Memory,
+    ) -> std::result::Result<(), crate::error::MemVaultError> {
+        if self.has_registered_keys() && memory.source_agent.id == caller {
+            return Err(crate::error::MemVaultError::InvalidInput(format!(
+                "agent '{caller}' produced this memory and cannot approve or edit its own \
+                 draft; a different registered reviewer, or the human via the dashboard / \
+                 `memvault-cli review`, must decide"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn session_start(
         &self,
         agent_id: &str,

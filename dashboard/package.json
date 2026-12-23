@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "licenses": "node scripts/generate-licenses.mjs",
+    "build": "node scripts/generate-licenses.mjs && tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run"
   },
