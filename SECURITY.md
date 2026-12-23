@@ -69,6 +69,16 @@ timeline within **7 days**.
   without human review — this narrows (does not eliminate) the risk of a
   single compromised/spoofed agent unilaterally poisoning the shared MUST
   pool that every local agent reads from.
+- **Review actor boundary**: authenticating the producer is not a second
+  actor. Once any agent key is registered, MCP approve/edit refuses when the
+  caller produced the memory (producer ≠ approver); `MEMVAULT_REVIEW_HUMAN_ONLY=1`
+  additionally moves approve/edit/reject/revert off the MCP surface entirely
+  (dashboard / `memvault-cli review` remain the human surfaces). An agent with
+  a shell can still reach the CLI, so this is a tool-surface boundary, not a
+  sandbox. Erasure receipts are enforced on write (forgotten content hashes
+  are refused, `force` included), and a stdio server's argument-less
+  `search_memory` defaults to its launch project's scope — cross-project
+  search takes an explicit `namespace: "*"` / `all_namespaces: true`.
 
 ## Acknowledgments
 

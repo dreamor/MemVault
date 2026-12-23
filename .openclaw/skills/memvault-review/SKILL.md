@@ -27,4 +27,10 @@ imports; the human (aided by you) decides what becomes context.
    approving one without diffing silently replaces a memory you never read.
 4. Never approve content you cannot verify from the snippet; rejected items
    are deleted, not archived — when in doubt, leave it pending for the user.
-5. Report the outcome as a short tally (approved / edited / rejected / left).
+5. **Never approve a draft you produced yourself.** Under a keyed deployment
+   the server refuses it (the producer's key is not a second actor); even
+   where it is not enforced, leave your own drafts for the user or another
+   reviewer. If the server runs with `MEMVAULT_REVIEW_HUMAN_ONLY=1`, do not
+   call `review_memory` at all — present the inbox to the user and let them
+   decide via the dashboard or `memvault-cli review`.
+6. Report the outcome as a short tally (approved / edited / rejected / left).

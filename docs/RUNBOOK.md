@@ -301,6 +301,15 @@ retain recent counts at the top level and add `recent_limit` and `all_time`.
 > reserving fact management for a proven producer key. Agents without a
 > configured key require no authentication (backwards compatible).
 
+> **Review actor boundary.** Under a keyed registry, MCP review verbs refuse
+> when the caller produced the memory (producer ≠ approver); decide as a
+> different registered agent or via the dashboard / `memvault-cli review`.
+> `MEMVAULT_REVIEW_HUMAN_ONLY=1` (read at server startup) disables
+> approve/edit/reject/revert on the MCP surface entirely — including the
+> proxy's review tool — while agents keep propose/withdraw/list_inbox. REST
+> review endpoints remain the dashboard's human surface. See
+> `docs/TROUBLESHOOTING.md` §12.
+
 ---
 
 <!-- AUTO-GENERATED -->

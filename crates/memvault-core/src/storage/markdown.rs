@@ -2283,6 +2283,23 @@ impl MemoryStore for MarkdownStore {
         Ok(entries)
     }
 
+    async fn is_forgotten_content(&self, content_hash: &str) -> Result<bool> {
+        // Durable file first: it survives a cache rebuild, which is exactly
+        // when erased text would otherwise slip back in. The cache mirror
+        // covers pre-upgrade erasures that only exist there.
+        if self
+            .load_forgotten_entries()?
+            .iter()
+            .any(|entry| entry.content_hash == content_hash)
+        {
+            return Ok(true);
+        }
+        let cached = self.cache.list_forgotten_log(None, 1_000_000).await?;
+        Ok(cached
+            .iter()
+            .any(|entry| entry.content_hash == content_hash))
+    }
+
     async fn search(&self, query: SearchQuery) -> Result<SearchOutcome> {
         self.cache.search(query).await
     }
@@ -3033,6 +3050,45 @@ mod tests {
             dir.join(".memvault-forgotten.json").exists(),
             "the tombstone must live outside the disposable cache"
         );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_is_forgotten_content_survives_cache_rebuild() {
+        let dir = temp_dir("forgotten_content");
+        let store = open_test_store(&dir).await.unwrap();
+        let hash = crate::forget::content_fingerprint("erased body text");
+        let entry = ForgottenLogEntry {
+            log_id: None,
+            memory_id: "mem_md_gone".to_string(),
+            content_hash: hash.clone(),
+            namespace: "project:demo".to_string(),
+            priority: Priority::Reference,
+            visibility: Visibility::Scoped,
+            scope: ForgetScope::Manual,
+            reason: None,
+            requested_by: "test".to_string(),
+            must_override: false,
+            erased_at: chrono::Utc::now(),
+        };
+        store.record_forgotten(&entry).await.unwrap();
+        assert!(store.is_forgotten_content(&hash).await.unwrap());
+        assert!(
+            !store
+                .is_forgotten_content(&crate::forget::content_fingerprint("fresh body text"))
+                .await
+                .unwrap()
+        );
+
+        // Rebuild the disposable cache: the durable tombstone file must
+        // still block the erased hash, or a cache wipe would resurrect it.
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(dir.join(format!(".memvault-cache.db{suffix}")));
+        }
+        let store = open_test_store(&dir).await.unwrap();
+        assert!(store.is_forgotten_content(&hash).await.unwrap());
 
         std::fs::remove_dir_all(dir).ok();
     }

@@ -56,6 +56,21 @@ fn append_filter_clauses(
         ));
     }
 
+    // Default project scope: this project (both spellings) + global + shared,
+    // other projects' scoped rows excluded. Kept in step with the Rust
+    // predicate in `storage::memory_matches_filters`.
+    if let Some(ref project) = query.scope_project {
+        let (prefixed, bare) = crate::models::project_scope_namespaces(project);
+        let idx1 = params.len() + 1;
+        let idx2 = idx1 + 1;
+        sql.push_str(&format!(
+            " AND ({prefix}namespace = ?{idx1} OR {prefix}namespace = ?{idx2} \
+             OR {prefix}namespace = 'global' OR {prefix}visibility = 'shared')"
+        ));
+        params.push(Box::new(prefixed));
+        params.push(Box::new(bare));
+    }
+
     if let Some(ref mt) = query.type_filter {
         let type_str = serde_json::to_string(mt).unwrap_or_default();
         let type_str = type_str.trim_matches('"').to_string();
@@ -957,6 +972,13 @@ impl SqliteStore {
                 approved_at      TEXT NOT NULL,
                 reverted_at      TEXT
             )",
+        ),
+        // The write path checks every save against the erasure receipts
+        // (`is_forgotten_content`); index the hash so that check stays cheap
+        // as the audit trail grows.
+        (
+            37,
+            "CREATE INDEX IF NOT EXISTS idx_forgotten_log_content_hash ON forgotten_log(content_hash)",
         ),
     ];
 
@@ -2980,6 +3002,21 @@ impl MemoryStore for SqliteStore {
         };
 
         Ok(rows)
+    }
+
+    async fn is_forgotten_content(&self, content_hash: &str) -> Result<bool> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| MemVaultError::Storage(e.to_string()))?;
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM forgotten_log WHERE content_hash = ?1 LIMIT 1",
+                rusqlite::params![content_hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(hit.is_some())
     }
 
     async fn search(&self, query: SearchQuery) -> Result<SearchOutcome> {
@@ -5668,6 +5705,80 @@ mod tests {
             .await
             .unwrap();
         assert!(none.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_is_forgotten_content_matches_by_hash_not_id() {
+        let store = SqliteStore::in_memory().unwrap();
+        let entry = ForgottenLogEntry {
+            log_id: None,
+            memory_id: "mem_old_id".to_string(),
+            content_hash: crate::forget::content_fingerprint("erased body text"),
+            namespace: "project:demo".to_string(),
+            priority: Priority::Reference,
+            visibility: Visibility::Scoped,
+            scope: ForgetScope::Manual,
+            reason: None,
+            requested_by: "test".to_string(),
+            must_override: false,
+            erased_at: chrono::Utc::now(),
+        };
+        store.record_forgotten(&entry).await.unwrap();
+
+        // The same text under ANY id is blocked — extraction mints fresh ids.
+        assert!(
+            store
+                .is_forgotten_content(&crate::forget::content_fingerprint("erased body text"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .is_forgotten_content(&crate::forget::content_fingerprint("different body text"))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_scope_project_keeps_project_global_shared_excludes_other_projects() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut alpha = fact("zebrafish alpha project fact");
+        alpha.namespace = "project:alpha".to_string();
+        let mut alpha_bare = fact("zebrafish alpha bare spelling fact");
+        alpha_bare.namespace = "alpha".to_string();
+        let mut beta = fact("zebrafish beta project fact");
+        beta.namespace = "project:beta".to_string();
+        let mut global = fact("zebrafish global fact");
+        global.namespace = "global".to_string();
+        let mut shared = fact("zebrafish shared team fact");
+        shared.namespace = "project:beta".to_string();
+        shared.visibility = Visibility::Shared;
+        for m in [alpha, alpha_bare, beta, global, shared] {
+            store.save(m).await.unwrap();
+        }
+
+        let mut query = SearchQuery::new("zebrafish".to_string());
+        query.top_k = 20;
+        query.scope_project = Some("alpha".to_string());
+        let out = store.search(query).await.unwrap();
+        assert_eq!(
+            out.results.len(),
+            4,
+            "alpha (both spellings) + global + shared"
+        );
+        assert!(
+            out.results
+                .iter()
+                .all(|r| r.memory.content != "zebrafish beta project fact"),
+            "another project's scoped memory must not leak into the default scope"
+        );
+
+        // The prefixed, mixed-case spelling resolves to the same scope.
+        let mut query = SearchQuery::new("zebrafish".to_string());
+        query.top_k = 20;
+        query.scope_project = Some("project:Alpha".to_string());
+        assert_eq!(store.search(query).await.unwrap().results.len(), 4);
     }
 
     #[tokio::test]
@@ -9317,12 +9428,13 @@ mod tests {
             SqliteStore::run_migrations(&conn).unwrap();
             let after: Vec<(u32, String)> = conn.prepare("SELECT version, checksum FROM schema_migrations WHERE version <= 34 ORDER BY version").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
             assert_eq!(before, after, "old migration SQL/checksums must not change");
+            let latest = SqliteStore::MIGRATIONS.last().map(|(v, _)| *v).unwrap();
             assert_eq!(
                 conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
                     .unwrap(),
-                36
+                latest
             );
-            for version in [35, 36] {
+            for version in 35..=latest {
                 assert_eq!(
                     conn.query_row(
                         "SELECT count(*) FROM schema_migrations WHERE version=?1",

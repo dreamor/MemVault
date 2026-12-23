@@ -31,6 +31,10 @@ Related documents:
 | A rule vanished from AGENTS.md after upgrading | §8.3 sync exclusions |
 | `status` reports missing embedding / link errors | §9 build/link dependencies |
 | `cargo build` hangs at `Compiling ort-sys` | §9.4 ONNX Runtime download stall |
+| `cannot approve or edit its own draft` | §12.1 producer ≠ approver |
+| `MEMVAULT_REVIEW_HUMAN_ONLY=1` refusal on review | §12.2 human-only review mode |
+| `this content was permanently forgotten` on save | §12.3 erasure receipts |
+| stdio search misses other projects' memories | §12.4 default project scope |
 
 ---
 
@@ -1041,7 +1045,48 @@ All settings: built-in defaults (.env.example documents every knob)
 
 ---
 
-## 12. Still stuck?
+## 12. Review, erasure, and search boundaries
+
+### 12.1 `cannot approve or edit its own draft`
+
+Under a keyed deployment (any agent has an `api_key` in `agents.yaml`), the
+producer of a memory cannot approve or edit it through MCP — the producer's
+own key is not a second actor. Have a different registered agent review the
+draft, or decide as the human via the dashboard (`http://127.0.0.1:3777`) or
+`memvault-cli review`. Rejecting your own draft is still allowed. Keyless
+local deployments keep the old behavior (ids are self-reported there).
+
+### 12.2 `MEMVAULT_REVIEW_HUMAN_ONLY=1: review decisions are reserved…`
+
+The server was started with `MEMVAULT_REVIEW_HUMAN_ONLY=1`: approve / edit /
+reject / revert are disabled on the MCP surface (including the proxy's review
+tool) and belong to the human surfaces — the dashboard or `memvault-cli
+review`. Agents can still `list_inbox`, `propose_memory_edit` and
+`withdraw_memory_edit`. Unset the variable and restart the server to restore
+agent-assisted review.
+
+### 12.3 `this content was permanently forgotten (erased)…`
+
+The content's SHA-256 matches a `forgotten_log` receipt: it was erased with
+`forget` and cannot be saved again, even with `force_insert` — extraction
+mints a new id, so the block is keyed on content, not id. Inspect receipts with
+`memvault-cli forget-log`. If the erasure was a mistake, the content is gone by
+design (that is what `forget` means); re-author it deliberately with different
+text, or restore from a backup taken before the erasure.
+
+### 12.4 Search returns fewer results than before (stdio)
+
+A stdio server launched in a project directory now defaults `search_memory`
+without a `namespace` argument to that project's scope: the project namespace
++ `global` + shared memories. Other projects' scoped memories are excluded.
+The response's `structured_content.default_scope_project` names the applied
+scope. To search everything, pass `namespace: "*"` or `all_namespaces: true`;
+to search one namespace exactly, pass it explicitly. REST/dashboard search is
+unchanged.
+
+---
+
+## 13. Still stuck?
 
 1. Full reset (keep data):
 

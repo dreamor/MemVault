@@ -618,6 +618,15 @@ pub struct SearchQuery {
     /// for the axis separation and the treatment of undated memories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurred_to: Option<DateTime<Utc>>,
+    /// Default project scope for agent-facing search: keep only memories in
+    /// this project's namespace (both the canonical `project:<name>` and the
+    /// bare `<name>` spelling), in `global`, or marked `visibility=shared`.
+    /// Other projects' scoped memories are excluded — the boundary injection
+    /// enforces in SQL, applied to search so omitting `namespace` is not an
+    /// escape hatch into every project. An explicit `namespace` filter or an
+    /// all-namespaces search leaves this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_project: Option<String>,
 }
 
 impl SearchQuery {
@@ -633,6 +642,7 @@ impl SearchQuery {
             as_of: None,
             occurred_from: None,
             occurred_to: None,
+            scope_project: None,
         }
     }
 }
@@ -1080,6 +1090,21 @@ impl AgentRegistryConfig {
 /// whitespace and trailing slashes stripped, so every write and every read
 /// agrees on one spelling. Every other namespace kind (`global`,
 /// `archived:*`, …) is returned unchanged.
+/// The two namespace spellings a `scope_project` filter admits for a project:
+/// the canonical `project:<name>` form and the bare lowercase `<name>` form
+/// (older saves and outcome rows use the bare spelling). Shared by the SQL
+/// predicate (`append_filter_clauses`) and the Rust predicate
+/// (`memory_matches_filters`) so the two cannot drift.
+pub fn project_scope_namespaces(project: &str) -> (String, String) {
+    let bare = project
+        .strip_prefix("project:")
+        .unwrap_or(project)
+        .trim()
+        .to_lowercase();
+    let prefixed = canonical_project_namespace(&format!("project:{bare}")).into_owned();
+    (prefixed, bare)
+}
+
 pub fn canonical_project_namespace(ns: &str) -> std::borrow::Cow<'_, str> {
     let Some(rest) = ns.strip_prefix("project:") else {
         return std::borrow::Cow::Borrowed(ns);
@@ -1250,6 +1275,7 @@ mod tests {
             as_of: None,
             occurred_from: None,
             occurred_to: None,
+            scope_project: None,
         };
 
         assert_eq!(q.query, "search");

@@ -7,8 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Human-only review mode (`MEMVAULT_REVIEW_HUMAN_ONLY=1`, read at server
+  startup): the agent-facing MCP review verbs (`review_memory`
+  approve/edit/reject, `revert_approval`, and the proxy's review tool) refuse
+  and point at the dashboard / `memvault-cli review`; agents keep
+  `propose_memory_edit`, `withdraw_memory_edit` and `list_inbox`.
+- `search_memory` accepts `all_namespaces: true` and `namespace: "*"` as
+  explicit cross-project searches; `structured_content.default_scope_project`
+  reports an applied default scope.
+- Dashboard builds generate `THIRD-PARTY-NOTICES.txt` for the production npm
+  dependency closure (`dashboard/scripts/generate-licenses.mjs`), embedded
+  into the server binary with the rest of the dashboard assets and served at
+  `/THIRD-PARTY-NOTICES.txt`.
+
 ### Changed
 
+- **Producer ≠ approver under a keyed registry**: once any agent key is
+  registered, MCP approve/edit on a memory the caller produced (and revert on
+  a proposal the caller made) is refused — the producer's key is not a second
+  actor. Rejecting one's own draft stays allowed. Keyless deployments are
+  unchanged. The `memvault-review` skill (all host copies) now states the rule.
+- **stdio `search_memory` defaults to the launch project's scope** (project
+  namespace, both spellings, + `global` + shared memories) instead of spanning
+  every project when `namespace` is omitted. REST/dashboard search is
+  unchanged.
+- **Erasure receipts are enforced on write**: `MemoryWriter::save` refuses
+  content whose SHA-256 matches a `forgotten_log` row
+  (`MemoryStore::is_forgotten_content`, new SQLite migration 37 indexes the
+  hash), including `force_insert` — re-extracted forgotten text can no longer
+  re-enter the inbox under a fresh id. The Markdown backend checks the durable
+  tombstone file first, so a cache rebuild cannot resurrect erased content.
 - Updated the bilingual CLI and MCP references, Dashboard setup, and reviewed learning upgrade and integration guides for 0.9.0.
 
 ## [0.9.0] - 2026-12-18

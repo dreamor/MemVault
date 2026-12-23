@@ -340,9 +340,9 @@ SSE 特性:多客户端同时连接、初始化时自动触发嵌入向量回填
 | `action_feedback` | 每次选择可提交一次反馈。已有执行证据时省略 `check` 和 `observed`，详见[结果验证](docs/experiments/MEMORY-REVIEW-INCREMENT.md#v53-verified-action-results) |
 | `infer_outcome` | 依据宿主提供的证据(摩擦计数、终态)而非原始转写文本来分类并记录任务结果——与 Stop 钩子 `outcome --infer` 相同的"规则下限 + 可选 LLM 裁判"逻辑;面向没有 Claude-Code 式 JSONL 转写的宿主(如 dsh/Cordis)。无可推断结果时返回 `skipped`(非错误) |
 | `import_skills` | 从 Markdown SOP 导入技能(标题→技能,列表项→步骤) |
-| `search_memory` | 关键词 / 语义 / 混合 |
+| `search_memory` | 关键词 / 语义 / 混合。在项目目录里启动的 stdio 服务上,不传 `namespace` 默认限定该项目范围(项目 namespace + `global` + shared 记忆);传 `namespace: "*"` 或 `all_namespaces: true` 显式跨项目搜索 |
 | `session_start` | 按 Agent 身份注入上下文;遵循 Agent 的 `inject_channel`(另一通路为规范时跳过并说明);`disclosure=layered`(默认)带溢出摘要,`disclosure=flat` 与 CLI 全文逐字节一致 |
-| `review_memory` | 批准 / 拒绝 / 编辑(批准一条**提案**时会同时取代其目标)。收件箱里的提案会带上目标当前文本,便于直接对比 |
+| `review_memory` | 批准 / 拒绝 / 编辑(批准一条**提案**时会同时取代其目标)。收件箱里的提案会带上目标当前文本,便于直接对比。配置了任何 agent key 后,**记忆的生产者不能批准/编辑自己的草稿**(需另一位注册 reviewer 或人工通过 dashboard / `memvault-cli review` 决定);`MEMVAULT_REVIEW_HUMAN_ONLY=1` 时本工具整体拒绝,审核决定完全交给人工界面 |
 | `propose_memory_edit` | 提出记忆修改**待人工审核**——生成一条待审记忆承载该修改,目标记忆完全不动、继续注入。批准即取代目标,拒绝即丢弃提案。`old_text` 必须唯一匹配(歧义锚点直接报错,绝不猜测);`field` 选 `content` 或 `instruction`。修改别人写的记忆时用它,而不是 delete+save |
 | `withdraw_memory_edit` | 提案人撤回自己仍在待审的修改提案:只删除提案,目标记忆从未改变且继续注入。仅限提案人本人、仅限 pending;审核者拒绝他人提案走 `review_memory` |
 | `revert_approval` | 管理员撤销已批准的修改:原子恢复批准前的目标快照并软删除已批准的替代记忆。若替代记忆在批准后被编辑或目标已变化则拒绝;重复调用返回 `already_reverted` |
@@ -436,6 +436,7 @@ producer 已在 `agents.yaml` 注册 key。可直接复制修改:
 | `MEMVAULT_CORROBORATION_MIN_AGENTS` | 上述印证门槛所需的最少不同已验证 Agent 数 | `2` |
 | `MEMVAULT_INJECT_REQUIRE_REVIEW` | 注入门禁,**默认开启**:任何 AI 抽取、未经人工审核的记忆都从注入结果中整条剔除——不限优先级——覆盖 CLI/MCP 正文、MCP `[MORE - 摘要]` 溢出摘要、REST `/api/session` 与代理确定性快速路径,并记录 `unreviewed-gated` 跳过原因供审计。未审核草稿留在 review inbox,仍可用 `search_memory` 检索,人工审核通过后才会进入新会话。仅在刻意使用未审核/实验性记忆库时设�� `0`,此时未审核条目回退到 `[未审核]` 参考数据块 | true |
 | `MEMVAULT_INJECT_REQUIRE_REVIEW_FOR_MUST` | 旧的"仅 MUST"渲染门禁,保留兼容,并在上面总门禁关闭时作纵深防御:当 `MEMVAULT_INJECT_REQUIRE_REVIEW=0` 时,设为 `true` 仍会把未审核 MUST 记忆整条剔除,而不是渲染成 `[未审核]` 参考数据(`unreviewed-must-gated` 跳过原因) | false |
+| `MEMVAULT_REVIEW_HUMAN_ONLY` | 人工专属审核模式:MCP 侧审核动作(`review_memory` 批准/编辑/拒绝、`revert_approval`,含 proxy 的审核工具)整体拒绝并指向 dashboard / `memvault-cli review`;agent 保留 `propose_memory_edit`、`withdraw_memory_edit`、`list_inbox`。服务启动时读取一次。与此开关无关:只要配置了任何 agent key,**记忆生产者不能通过 MCP 批准/编辑自己的草稿**(拒绝自己的草稿仍允许) | false |
 | `MEMVAULT_DB_POOL_SIZE` | SQLite 连接池大小 | `5` |
 | `MEMVAULT_CORS_ORIGIN` | REST 允许的 CORS 来源(逗号分隔;未设置仅本机) | (仅本机) |
 | `MEMVAULT_SERVER_START_TIMEOUT` | `server start`(及 SessionStart hook 拉起本地 server)等待新启动 REST server 健康的最长秒数 | `15` |

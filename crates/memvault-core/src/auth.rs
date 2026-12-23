@@ -207,6 +207,26 @@ impl AgentAuth {
 }
 
 /// Hash an API key with SHA-256, returning a hex-encoded string.
+/// Human-only review mode (`MEMVAULT_REVIEW_HUMAN_ONLY`, default **off**).
+///
+/// The review gate's actor problem: `MemoryRouter::authenticate_admin`
+/// accepts any registered agent holding its own key, so the agent that wrote
+/// a draft can also approve it — authenticating the producer is not a second
+/// actor. With this flag on, the agent-facing MCP review verbs (approve /
+/// edit / reject, revert_approval) refuse outright and point at the human
+/// surfaces (the dashboard and the interactive CLI). Proposing edits and
+/// listing the inbox stay available to agents. Read once at server startup.
+pub fn review_human_only() -> bool {
+    crate::env_file::parse_bool(&std::env::var("MEMVAULT_REVIEW_HUMAN_ONLY").unwrap_or_default())
+        .unwrap_or(false)
+}
+
+/// Shared refusal text for the agent-facing review verbs under human-only
+/// mode, so MCP and the proxy point at the same human surfaces.
+pub const HUMAN_ONLY_REVIEW_REFUSAL: &str = "MEMVAULT_REVIEW_HUMAN_ONLY=1: review decisions are \
+     reserved for the human surfaces — the dashboard (http://127.0.0.1:3777) or `memvault-cli \
+     review`. Agents may still propose edits (propose_memory_edit) and list the inbox.";
+
 pub fn hash_key(key: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(key.as_bytes());

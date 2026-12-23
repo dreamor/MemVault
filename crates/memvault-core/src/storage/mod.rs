@@ -197,6 +197,12 @@ pub trait MemoryStore: Send + Sync {
         memory_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ForgottenLogEntry>>;
+    /// True when `content_hash` (a `forget::content_fingerprint` digest)
+    /// matches a permanently forgotten memory's content. The write path
+    /// consults this so erased text cannot re-enter under a fresh id —
+    /// extraction mints new ids, so an id-only tombstone cannot stop the
+    /// same text from being extracted again.
+    async fn is_forgotten_content(&self, content_hash: &str) -> Result<bool>;
     /// Keyword search. The outcome reports which match tier was used —
     /// callers must surface relaxations rather than present them as exact
     /// matches.
@@ -495,6 +501,19 @@ pub fn memory_matches_filters(memory: &Memory, query: &SearchQuery, at: DateTime
         let want = crate::models::canonical_project_namespace(ns);
         let got = crate::models::canonical_project_namespace(&memory.namespace);
         if got.as_ref() != want.as_ref() {
+            return false;
+        }
+    }
+    // Default project scope — same predicate as the SQL clause in
+    // `append_filter_clauses`: this project (both spellings), global, shared.
+    if let Some(ref project) = query.scope_project {
+        let (prefixed, bare) = crate::models::project_scope_namespaces(project);
+        let got = crate::models::canonical_project_namespace(&memory.namespace);
+        let in_scope = got.as_ref() == prefixed
+            || memory.namespace == bare
+            || memory.namespace == "global"
+            || memory.visibility == crate::models::Visibility::Shared;
+        if !in_scope {
             return false;
         }
     }

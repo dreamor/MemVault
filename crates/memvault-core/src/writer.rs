@@ -169,6 +169,20 @@ impl MemoryWriter {
         // and return success without ever reaching the store's own guard.
         memory.validate_content()?;
 
+        // Tombstone: permanently forgotten content must not re-enter under a
+        // fresh id. Extraction mints a new id per candidate, so the id-only
+        // refusal (`is_forgotten_id`) cannot stop the same text coming back;
+        // the forgotten_log already stores the SHA-256, so consult it here.
+        // `force` does not bypass this — erasure is not a delta-write concern.
+        let fingerprint = crate::forget::content_fingerprint(&memory.content);
+        if self.store.is_forgotten_content(&fingerprint).await? {
+            return Err(MemVaultError::InvalidInput(
+                "this content was permanently forgotten (erased) and cannot be saved again; \
+                 the forgotten_log receipt blocks re-extraction of the same text"
+                    .to_string(),
+            ));
+        }
+
         if force || !self.enabled || crate::facts::is_structured(&memory) {
             return self
                 .plain_save(memory, embedding)
@@ -940,6 +954,55 @@ mod tests {
 
         assert!(matches!(outcome, WriteOutcome::Inserted(_)));
         assert_eq!(store.list(None, 10, 0).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_forgotten_content_is_refused_even_with_force() {
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        let original = mem("the api key rotation policy is quarterly");
+        let id = original.id.clone();
+        store.save(original.clone()).await.unwrap();
+        store
+            .record_forgotten(&crate::models::ForgottenLogEntry {
+                log_id: None,
+                memory_id: id.clone(),
+                content_hash: crate::forget::content_fingerprint(&original.content),
+                namespace: original.namespace.clone(),
+                priority: original.priority.clone(),
+                visibility: original.visibility,
+                scope: crate::models::ForgetScope::Manual,
+                reason: None,
+                requested_by: "test".to_string(),
+                must_override: false,
+                erased_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        store.purge(&id).await.unwrap();
+
+        let w = writer(store.clone());
+        // Re-extraction mints a fresh id, but the content hash matches the
+        // erasure receipt: refused on the ordinary path AND with force.
+        for force in [false, true] {
+            let err = w
+                .save(mem("the api key rotation policy is quarterly"), None, force)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("permanently forgotten"),
+                "force={force}: unexpected error: {err}"
+            );
+        }
+        // Different content is unaffected.
+        let outcome = w
+            .save(
+                mem("a different durable fact about the project"),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, WriteOutcome::Inserted(_)));
     }
 
     #[tokio::test]
