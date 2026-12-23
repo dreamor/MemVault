@@ -29,7 +29,9 @@ export PATH="$HOME/.memvault/bin:$PATH"
 **Windows (PowerShell):**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+$installer = "$env:TEMP\memvault-install.ps1"
+Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/dreamor/memvault/master/scripts/install.ps1" -OutFile $installer
+powershell -ExecutionPolicy Bypass -File $installer
 ```
 
 The installer downloads the matching prebuilt release, checks its SHA-256, and
