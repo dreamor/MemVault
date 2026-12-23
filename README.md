@@ -65,7 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/dreamor/memvault/master/scripts/ins
 export PATH="$HOME/.memvault/bin:$PATH"
 
 # Windows (PowerShell):
-#   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+#   $installer = "$env:TEMP\memvault-install.ps1"
+#   Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/dreamor/memvault/master/scripts/install.ps1" -OutFile $installer
+#   powershell -ExecutionPolicy Bypass -File $installer
 
 # Homebrew (Apple Silicon):
 #   brew install dreamor/tap/memvault
