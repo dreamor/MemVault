@@ -1,6 +1,6 @@
 # Releasing MemVault
 
-Current state: **v0.9.0 is shipped** (all 7 release-locked channels verified
+Current state: **v0.10.0 is shipped** (all 7 release-locked channels verified
 serving it: github-release, crates-io, npm-bin, homebrew, ghcr, dockerhub,
 mcp-registry). The Codex bundle now ships the portable
 `plugins/memvault/plugin.json` plus the `.claude-plugin` and `.codex-plugin`
@@ -25,6 +25,16 @@ reality.
 > `sh -n` list passed on macOS (`/bin/sh` is bash in POSIX mode) and failed on
 > `ubuntu-latest` (`/bin/sh` is dash), so **the release published green while CI on
 > master went red**. Any new script goes in the list matching its shebang.
+
+> **0.10.0 release note: macOS runner queue timeouts.** On a congested day the
+> `macos-latest` jobs (PR storage regressions, the release's aarch64-apple-darwin
+> build, release-npm's publish job) sat queued for exactly 15 minutes and were
+> cancelled without ever starting — the run shows `failure`/`cancelled` with no
+> failed step and an empty runner name. This is queue starvation, not a build
+> error: re-running the failed jobs (`rerun-failed-jobs`, or the single job)
+> until one lands a runner within the window is the repair; release-npm also
+> has a `workflow_dispatch` with a `version` input for exactly this. Do not
+> change code or re-tag in response — the tag and manifests were fine.
 
 <a id="native-learning-rc"></a>
 
