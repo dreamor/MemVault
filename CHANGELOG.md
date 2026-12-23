@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
 - Human-only review mode (`MEMVAULT_REVIEW_HUMAN_ONLY=1`, read at server

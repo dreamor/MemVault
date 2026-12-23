@@ -52,8 +52,8 @@ backs, in order of preference, if the one-liner cannot run here:
 ## 2. Verify the install
 
 ```bash
-memvault-cli --version     # expect: memvault 0.9.0
-memvault-mcp --version     # expect: memvault-mcp 0.9.0
+memvault-cli --version     # expect: memvault 0.10.0
+memvault-mcp --version     # expect: memvault-mcp 0.10.0
 memvault-cli list          # empty list on a fresh install = database is healthy
 ```
 
