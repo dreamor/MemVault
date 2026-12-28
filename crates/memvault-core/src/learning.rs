@@ -348,7 +348,7 @@ impl EvidenceWindow {
             deliveries,
             verified,
             failed,
-            coverage: (deliveries > 0).then(|| verified as f64 / deliveries as f64),
+            coverage: (deliveries > 0).then_some(verified as f64 / deliveries as f64),
             pass_rate: (verified > 0).then(|| (verified - failed) as f64 / verified as f64),
         }
     }

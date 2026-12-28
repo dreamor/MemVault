@@ -37,7 +37,10 @@ package is therefore a hard dependency of `brew install memvault`.
 
 Exit code is 0 only when every requested channel passes. Transient propagation
 lag (a freshly published crates.io version, a just-pushed image) is absorbed by
-retrying each channel a few times before declaring failure.
+retrying each channel a few times before declaring failure. Channels that still
+fail after the sweep are re-verified once more before drift is declared, so a
+brief upstream outage (a raw.githubusercontent.com 503 window, a one-off
+timeout) cannot open a false drift issue on its own.
 """
 
 from __future__ import annotations
@@ -388,6 +391,26 @@ def main() -> int:
             results.append({"channel": channel, "ok": False, "skipped": False, "detail": str(exc)})
 
     failed = [r for r in results if not r["ok"]]
+    if failed:
+        # A brief upstream outage can exhaust one channel's retry budget while
+        # the same URL answers fine moments later: issue #303 was npm-bin
+        # burning its 3 attempts inside a raw.githubusercontent.com 503 window
+        # that homebrew, checked a minute later, rode out. Re-verify every
+        # failure once more after the full sweep before calling it drift.
+        print(f"\nRe-verifying {len(failed)} failed channel(s) before declaring drift...\n")
+        for item in failed:
+            channel = item["channel"]
+            try:
+                detail = wait_for(channel, lambda c=channel: CHANNELS[c](version), args.attempts, args.delay)
+            except CheckFailed as exc:
+                print(f"  FAIL  {channel:<15} {exc} (confirmed on re-verify)")
+                item["detail"] = str(exc)
+            else:
+                print(f"  ok    {channel:<15} {detail} (recovered on re-verify)")
+                item["ok"] = True
+                item["detail"] = detail
+        failed = [r for r in results if not r["ok"]]
+
     if args.json:
         print(json.dumps({"version": version, "ok": not failed, "channels": results}, indent=2))
         return 1 if failed else 0

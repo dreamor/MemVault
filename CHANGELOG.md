@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The daily release-drift check no longer opens false issues over brief
+  upstream outages** (`scripts/verify-release-channels.py`): channels that fail
+  the first sweep are re-verified once more before drift is declared. On
+  2026-12-26 a transient raw.githubusercontent.com 503 window exhausted
+  `npm-bin`'s retry budget while `homebrew` fetched the same formula fine a
+  minute later, opening a "Release channel drift detected" issue (#303) even
+  though every channel served 0.10.0.
+- **Clippy 1.101 clean again** (`memvault-core`): the two pure-float
+  `bool::then(|| …)` sites flagged by the new `unnecessary_lazy_evaluations`
+  lint (`bench.rs` paired pass-rate delta, `learning.rs` evidence coverage)
+  now use `then_some`, unblocking the `-D warnings` CI gate that had been red
+  on `master` since the toolchain bump.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

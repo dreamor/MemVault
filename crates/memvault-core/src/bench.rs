@@ -685,7 +685,7 @@ pub async fn run_bench_with_project(
     let distinct_tasks = cohorts[0].distinct_tasks;
     let usage_coverage = usage_coverage(rows.iter().flat_map(|r| r.stages.iter()));
     let paired_pass_rate_delta_pct =
-        (judged > 0).then(|| (pass_with as f64 - pass_without as f64) / judged as f64 * 100.0);
+        (judged > 0).then_some((pass_with as f64 - pass_without as f64) / judged as f64 * 100.0);
     Ok(BenchReport {
         total: rows.len(),
         with_lesson_memory,
